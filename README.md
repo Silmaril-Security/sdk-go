@@ -208,9 +208,10 @@ order, and a canceled context stops `Protect` waiting for its turn. `Protect`
 copies request metadata and the governance resource before it returns, so the
 caller can reuse them. The SDK does not log: a dropped or failed background
 classification is silent, and a completed one reaches `OnClassify`. Call
-`fw.Flush(ctx)` to wait for every classification outstanding on the client, for
-example before a serverless handler returns. That includes foreground checks,
-so a `Protect` call still running on the same client delays it.
+`fw.Flush(ctx)` to wait for every check `Protect` submitted on the client,
+foreground or background, for example before a serverless handler returns.
+Direct `Classify` and `ClassifyBatch` calls are not tracked, and `Flush` does
+not wait for the operation that `Protect` runs.
 
 ## Options
 

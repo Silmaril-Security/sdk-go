@@ -2,8 +2,9 @@
 
 ## v0.9.2
 
-- Document that `Flush` waits for every classification outstanding on the
-  client, including foreground checks.
+- Document that `Flush` waits for every check `Protect` submitted on the
+  client, foreground included, and not for direct `Classify` calls or the
+  operation that `Protect` runs.
 
 ## v0.9.1
 
