@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.9.2
+
+- Document that `Flush` waits for every classification outstanding on the
+  client, including foreground checks.
+
 ## v0.9.1
 
 - Retry when a successful classification response is interrupted before the verdict arrives.
