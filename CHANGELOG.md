@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.9.2
+
+- Document that `Flush` waits for every check `Protect` submitted on the
+  client, foreground included, and not for direct `Classify` calls or the
+  operation that `Protect` runs.
+
 ## v0.9.1
 
 - Retry when a successful classification response is interrupted before the verdict arrives.
