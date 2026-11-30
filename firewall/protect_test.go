@@ -12,7 +12,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -179,18 +178,20 @@ func TestProtectReturnsBlockEvenWhenOperationSucceedsFirst(t *testing.T) {
 
 func TestProtectInShadowReturnsBeforeVerdictAndFlushDrains(t *testing.T) {
 	held := newHeldServer(t)
-	var events atomic.Int32
+	observed := make(chan struct{})
 	fw := newProtectFirewall(t, held, Options{
 		Mode:       ModeShadow,
-		OnClassify: func(ClassifyEvent) { events.Add(1) },
+		OnClassify: func(ClassifyEvent) { close(observed) },
 	})
 
 	result, err := Protect(context.Background(), fw, "attack", answer)
 	if err != nil || result != "answer" {
 		t.Fatalf("Protect = %q, %v", result, err)
 	}
-	if events.Load() != 0 {
+	select {
+	case <-observed:
 		t.Fatal("shadow verdict arrived before the held server released it")
+	default:
 	}
 
 	cancelled, cancel := context.WithCancel(context.Background())
@@ -200,8 +201,43 @@ func TestProtectInShadowReturnsBeforeVerdictAndFlushDrains(t *testing.T) {
 	}
 	held.releaseAll()
 	flush(t, fw)
-	if events.Load() != 1 {
-		t.Errorf("events = %d, want 1", events.Load())
+	select {
+	case <-observed:
+	case <-time.After(protectWait):
+		t.Fatal("no classification callback")
+	}
+}
+
+func TestQueuedOnClassifyCanFlushItsClient(t *testing.T) {
+	held := newHeldServer(t)
+	callbacks := make(chan error, 2)
+	var fw *Firewall
+	fw = newProtectFirewall(t, held, Options{
+		Mode: ModeShadow,
+		OnClassify: func(ClassifyEvent) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			callbacks <- fw.Flush(ctx)
+		},
+	})
+	for _, text := range []string{"first prompt", "next prompt"} {
+		_, err := Protect(context.Background(), fw, text, answer, WithMetadata(ClassificationMetadata{
+			"conversationId": "one-conversation",
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	held.releaseAll()
+	for range 2 {
+		select {
+		case err := <-callbacks:
+			if err != nil {
+				t.Fatalf("Flush in OnClassify: %v", err)
+			}
+		case <-time.After(protectWait):
+			t.Fatal("no classification callback")
+		}
 	}
 }
 

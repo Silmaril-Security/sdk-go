@@ -211,7 +211,9 @@ classification is silent, and a completed one reaches `OnClassify`. Call
 `fw.Flush(ctx)` to wait for every check `Protect` submitted on the client,
 foreground or background, for example before a serverless handler returns.
 Direct `Classify` and `ClassifyBatch` calls are not tracked, and `Flush` does
-not wait for the operation that `Protect` runs.
+not wait for the operation that `Protect` runs. The queued check leaves the
+queue before its `OnClassify` callback starts, so the callback can call
+`Flush` safely. Wait for any callback side effects separately.
 
 ## Options
 

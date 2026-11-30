@@ -53,7 +53,7 @@ func (f *Firewall) postJSON(ctx context.Context, payload any, out any) error {
 			continue
 		}
 		if resp.StatusCode >= 300 {
-			return apiErrorFromResponse(resp)
+			return apiErrorFromResponse(ctx, resp)
 		}
 		observed := &observedBody{body: resp.Body}
 		decodeErr := json.NewDecoder(observed).Decode(out)
@@ -96,9 +96,12 @@ func (o *observedBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func apiErrorFromResponse(resp *http.Response) error {
-	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+func apiErrorFromResponse(ctx context.Context, resp *http.Response) error {
+	bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 	_ = resp.Body.Close()
+	if ctxErr := ctx.Err(); readErr != nil && ctxErr != nil {
+		return ctxErr
+	}
 	apiErr := &APIError{
 		Status:     resp.StatusCode,
 		StatusText: http.StatusText(resp.StatusCode),

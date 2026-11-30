@@ -184,7 +184,13 @@ func (f *Firewall) classifyConfigured(ctx context.Context, text string, cfg clas
 		return BlockResult{}, err
 	}
 	event := f.newClassifyEvent(text, cfg.hook, cfg.toolName, result)
-	f.fireClassifyEvent(event)
+	if observer, queued := ctx.Value(queuedObserverKey{}).(*func()); queued {
+		if f.onClassify != nil {
+			*observer = func() { f.fireClassifyEvent(event) }
+		}
+	} else {
+		f.fireClassifyEvent(event)
+	}
 	if event.Blocked && event.Mode == ModeBlock {
 		return result, firewallBlockedErrorFromEvent(event)
 	}

@@ -11,6 +11,7 @@ import (
 const backgroundRetries = 1
 
 type retryLimitKey struct{}
+type queuedObserverKey struct{}
 
 // withBackgroundRetries bounds retries for a classification nobody waits on.
 func withBackgroundRetries(ctx context.Context) context.Context {
@@ -105,9 +106,22 @@ func (p *pendingVerdicts) run(
 	started *verdict,
 	call func(context.Context) (BlockResult, error),
 ) {
+	// A verdict observer can flush this client. Deliver it after releasing
+	// the classification slot and removing the verdict from the drain.
+	var observer func()
+	var classified bool
+	if background {
+		defer p.finishBackground()
+	}
 	defer func() {
-		p.finish(conversation, background, started)
+		p.finish(conversation, started)
 		close(started.released)
+		if classified {
+			if observer != nil {
+				observer()
+			}
+			close(started.done)
+		}
 	}()
 	if previous != nil {
 		select {
@@ -126,17 +140,20 @@ func (p *pendingVerdicts) run(
 		close(started.done)
 		return
 	}
-	started.result, started.err = call(ctx)
+	started.result, started.err = call(context.WithValue(ctx, queuedObserverKey{}, &observer))
 	<-p.slots
-	close(started.done)
+	classified = true
 }
 
-func (p *pendingVerdicts) finish(conversation string, background bool, finished *verdict) {
+func (p *pendingVerdicts) finishBackground() {
+	p.mu.Lock()
+	p.background--
+	p.mu.Unlock()
+}
+
+func (p *pendingVerdicts) finish(conversation string, finished *verdict) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if background {
-		p.background--
-	}
 	if conversation != "" {
 		if p.depths[conversation]--; p.depths[conversation] == 0 {
 			delete(p.depths, conversation)
