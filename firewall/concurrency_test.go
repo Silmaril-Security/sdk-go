@@ -432,6 +432,38 @@ func TestClassifyCancelDuringHTTPDoesNotAffectSibling(t *testing.T) {
 	}
 }
 
+func TestClassifyCancellationWhileReadingTerminalError(t *testing.T) {
+	bodyStarted := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		w.(http.Flusher).Flush()
+		close(bodyStarted)
+		<-r.Context().Done()
+	}))
+	defer ts.Close()
+	fw, err := New(Options{APIKey: "test", APIURL: ts.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	classified := make(chan error, 1)
+	go func() {
+		_, err := fw.Classify(ctx, "prompt")
+		classified <- err
+	}()
+	select {
+	case <-bodyStarted:
+		cancel()
+	case <-ctx.Done():
+		t.Fatal("server did not start writing its error")
+	}
+	if err := <-classified; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Classify error = %v, want context.Canceled", err)
+	}
+}
+
 func TestClassifyCancelDuringRetrySleepDoesNotAffectSibling(t *testing.T) {
 	var cancelCalls atomic.Int32
 	holdSibling := make(chan struct{})

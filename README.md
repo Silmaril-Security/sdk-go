@@ -43,10 +43,10 @@ This SDK is distributed as a Go module.
 go get github.com/Silmaril-Security/sdk-go/firewall@latest
 ```
 
-Pin v0.9.2 for reproducible installs:
+Pin v0.9.3 for reproducible installs:
 
 ```sh
-go get github.com/Silmaril-Security/sdk-go/firewall@v0.9.2
+go get github.com/Silmaril-Security/sdk-go/firewall@v0.9.3
 ```
 
 Use `@main` only when you intentionally want the current branch tip. Go resolves
@@ -211,7 +211,9 @@ classification is silent, and a completed one reaches `OnClassify`. Call
 `fw.Flush(ctx)` to wait for every check `Protect` submitted on the client,
 foreground or background, for example before a serverless handler returns.
 Direct `Classify` and `ClassifyBatch` calls are not tracked, and `Flush` does
-not wait for the operation that `Protect` runs.
+not wait for the operation that `Protect` runs. The queued check leaves the
+queue before its `OnClassify` callback starts, so the callback can call
+`Flush` safely. Wait for any callback side effects separately.
 
 ## Options
 
@@ -669,6 +671,6 @@ IDs must be non-empty; MCP tools also require their canonical server parent ID.
 The compatibility metadata copy remains attribution only. Caller agent metadata
 does not supply an authenticated principal.
 
-For the v0.9.2 Go module, see the
-[package documentation](https://pkg.go.dev/github.com/Silmaril-Security/sdk-go@v0.9.2/firewall)
-and [GitHub release](https://github.com/Silmaril-Security/sdk-go/releases/tag/v0.9.2).
+For the v0.9.3 Go module, see the
+[package documentation](https://pkg.go.dev/github.com/Silmaril-Security/sdk-go@v0.9.3/firewall)
+and [GitHub release](https://github.com/Silmaril-Security/sdk-go/releases/tag/v0.9.3).

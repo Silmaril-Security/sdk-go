@@ -143,7 +143,8 @@ func snapshotClassifyConfig(cfg classifyConfig) (classifyConfig, error) {
 // Flush waits for every check that Protect submitted on the client and that
 // has not finished, foreground or background, or until ctx is done. Classify
 // and ClassifyBatch calls are not tracked, and Flush does not wait for the
-// operation that Protect runs.
+// operation that Protect runs. Queued OnClassify callbacks run after their
+// checks leave the queue, so callbacks may call Flush themselves.
 func (f *Firewall) Flush(ctx context.Context) error {
 	return f.pending.drain(ctx)
 }

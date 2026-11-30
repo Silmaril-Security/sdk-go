@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.9.3
+
+- Release queued checks before notifying their callbacks, so callbacks can flush the client.
+- Preserve context cancellation when reading a terminal HTTP error body.
+
 ## v0.9.2
 
 - Document that `Flush` waits for every check `Protect` submitted on the
