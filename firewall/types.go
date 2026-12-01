@@ -202,12 +202,14 @@ type batchClassifyConfig struct {
 // BatchClassifyOption customizes a single ClassifyBatch call.
 type BatchClassifyOption func(*batchClassifyConfig)
 
-// WithBatchHooks sets one hook label per text. Length must match texts.
+// WithBatchHooks sets one hook label per text. A non-nil slice, including an
+// empty one, must match the length of texts; nil omits hooks.
 func WithBatchHooks(hooks []HookLabel) BatchClassifyOption {
 	return func(c *batchClassifyConfig) { c.hooks = hooks }
 }
 
-// WithBatchToolNames sets one tool name per text. Length must match texts.
+// WithBatchToolNames sets one tool name per text. A non-nil slice, including an
+// empty one, must match the length of texts; nil omits tool names.
 // An empty string at index i omits the tool_name for that text.
 func WithBatchToolNames(names []string) BatchClassifyOption {
 	return func(c *batchClassifyConfig) { c.toolNames = names }

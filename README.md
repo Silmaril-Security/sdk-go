@@ -43,10 +43,10 @@ This SDK is distributed as a Go module.
 go get github.com/Silmaril-Security/sdk-go/firewall@latest
 ```
 
-Pin v0.9.3 for reproducible installs:
+Pin v0.9.4 for reproducible installs:
 
 ```sh
-go get github.com/Silmaril-Security/sdk-go/firewall@v0.9.3
+go get github.com/Silmaril-Security/sdk-go/firewall@v0.9.4
 ```
 
 Use `@main` only when you intentionally want the current branch tip. Go resolves
@@ -630,7 +630,8 @@ the same `metadata.conversationId` does not connect them into a sequence or
 attach them to previously cached history. Concurrent calls are appropriate for
 independent events or different conversations. An empty text slice is an error.
 Hook, tool-name, metadata, and governance slices must match the number of texts
-when they are set.
+when they are set. A non-nil empty hook, tool-name, or governance slice counts as
+set and fails that check; pass nil to omit it.
 
 ## Migration Notes
 
@@ -671,6 +672,6 @@ IDs must be non-empty; MCP tools also require their canonical server parent ID.
 The compatibility metadata copy remains attribution only. Caller agent metadata
 does not supply an authenticated principal.
 
-For the v0.9.3 Go module, see the
-[package documentation](https://pkg.go.dev/github.com/Silmaril-Security/sdk-go@v0.9.3/firewall)
-and [GitHub release](https://github.com/Silmaril-Security/sdk-go/releases/tag/v0.9.3).
+For the v0.9.4 Go module, see the
+[package documentation](https://pkg.go.dev/github.com/Silmaril-Security/sdk-go@v0.9.4/firewall)
+and [GitHub release](https://github.com/Silmaril-Security/sdk-go/releases/tag/v0.9.4).
