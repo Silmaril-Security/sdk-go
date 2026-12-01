@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -122,5 +123,25 @@ func TestGovernanceBatchBlockModeIncludesBenignPolicyDenial(t *testing.T) {
 	}
 	if decision := blocked.Blocked[0].Result.Governance; decision == nil || decision.Action != GovernanceBlock || decision.RuleID != "policy-1" {
 		t.Fatalf("blocked decision=%+v", decision)
+	}
+}
+
+func TestBatchRejectsExplicitEmptyHookAndToolNameSlices(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("a mismatched batch must not be sent")
+	}))
+	defer server.Close()
+	fw, err := New(Options{APIKey: "sk", APIURL: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, option := range map[string]BatchClassifyOption{
+		"hooks":     WithBatchHooks([]HookLabel{}),
+		"toolNames": WithBatchToolNames([]string{}),
+	} {
+		_, err := fw.ClassifyBatch(context.Background(), []string{"a", "b"}, option)
+		if err == nil || !strings.Contains(err.Error(), name+" length 0 does not match texts length 2") {
+			t.Fatalf("%s: error=%v", name, err)
+		}
 	}
 }

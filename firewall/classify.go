@@ -318,10 +318,10 @@ func (f *Firewall) classifyBatchRaw(ctx context.Context, texts []string, cfg bat
 	if len(texts) == 0 {
 		return nil, errors.New("firewall: texts must not be empty")
 	}
-	if len(cfg.hooks) != 0 && len(cfg.hooks) != len(texts) {
+	if cfg.hooks != nil && len(cfg.hooks) != len(texts) {
 		return nil, fmt.Errorf("firewall: hooks length %d does not match texts length %d", len(cfg.hooks), len(texts))
 	}
-	if len(cfg.toolNames) != 0 && len(cfg.toolNames) != len(texts) {
+	if cfg.toolNames != nil && len(cfg.toolNames) != len(texts) {
 		return nil, fmt.Errorf("firewall: toolNames length %d does not match texts length %d", len(cfg.toolNames), len(texts))
 	}
 	if cfg.metadataSet && len(cfg.metadata) != len(texts) {

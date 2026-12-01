@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.9.4
+
+- `ClassifyBatch` rejects a non-nil empty `WithBatchHooks` or
+  `WithBatchToolNames` slice for a nonempty batch, as it already did for other
+  mismatched lengths, instead of silently omitting it. Pass nil to omit them.
+
 ## v0.9.3
 
 - Release queued checks before notifying their callbacks, so callbacks can flush the client.
