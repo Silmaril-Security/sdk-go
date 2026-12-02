@@ -241,6 +241,38 @@ func TestQueuedOnClassifyCanFlushItsClient(t *testing.T) {
 	}
 }
 
+func TestBackgroundAdmissionAfterResponseWhileObserverIsRunning(t *testing.T) {
+	held := newHeldServer(t)
+	held.releaseAll()
+	observing := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	fw := newProtectFirewall(t, held, Options{
+		Mode: ModeShadow, MaxConcurrent: 1, MaxQueued: 1,
+		OnClassify: func(event ClassifyEvent) {
+			if event.Text == "first" {
+				close(observing)
+				<-release
+			}
+		},
+	})
+	if _, err := Protect(context.Background(), fw, "first", answer); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-observing:
+	case <-time.After(protectWait):
+		t.Fatal("no classification callback")
+	}
+	if _, err := Protect(context.Background(), fw, "second", answer); err != nil {
+		t.Fatal(err)
+	}
+	flush(t, fw)
+	if texts, _ := held.seen(); !reflect.DeepEqual(texts, []string{"first", "second"}) {
+		t.Fatalf("classified %v, expected both requests", texts)
+	}
+}
+
 func TestProtectWithOutputBlocksGeneratedText(t *testing.T) {
 	held := newHeldServer(t)
 	held.releaseAll()

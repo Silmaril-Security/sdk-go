@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.0.1
+
+- Release background classification capacity before an observer runs.
+
 ## v1.0.0
 
 The SDK now speaks version 2 of the classify contract. This is a breaking
