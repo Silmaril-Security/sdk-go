@@ -110,11 +110,8 @@ func (p *pendingVerdicts) run(
 	// the classification slot and removing the verdict from the drain.
 	var observer func()
 	var classified bool
-	if background {
-		defer p.finishBackground()
-	}
 	defer func() {
-		p.finish(conversation, started)
+		p.finish(conversation, started, background)
 		close(started.released)
 		if classified {
 			if observer != nil {
@@ -145,15 +142,12 @@ func (p *pendingVerdicts) run(
 	classified = true
 }
 
-func (p *pendingVerdicts) finishBackground() {
-	p.mu.Lock()
-	p.background--
-	p.mu.Unlock()
-}
-
-func (p *pendingVerdicts) finish(conversation string, finished *verdict) {
+func (p *pendingVerdicts) finish(conversation string, finished *verdict, background bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if background {
+		p.background--
+	}
 	if conversation != "" {
 		if p.depths[conversation]--; p.depths[conversation] == 0 {
 			delete(p.depths, conversation)
