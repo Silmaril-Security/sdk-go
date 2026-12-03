@@ -68,7 +68,7 @@ is `github.com/Silmaril-Security/sdk-go/firewall`, so call sites use
 Every `Firewall` client needs two required options:
 
 1. `APIKey`: your Silmaril API key.
-2. `APIURL`: the classify endpoint for your tenant, stage, and region (for example, `https://<api-id>.execute-api.<region>.amazonaws.com/<stage>/classify`). The deployment base, its `/classify` URL, and its `/v2/classify` URL are all accepted, as [API versions](#api-versions) explains.
+2. `APIURL`: the classify endpoint for your tenant, stage, and region (for example, `https://<api-id>.execute-api.<region>.amazonaws.com/<stage>/classify`). Use an `http://` or `https://` URL with a hostname. The deployment base, its `/classify` URL, and its `/v2/classify` URL are all accepted, as [API versions](#api-versions) explains.
 
 Both are typically read from environment variables:
 
@@ -242,11 +242,11 @@ conflicting mode. When neither the request nor the response supplies mode,
 `BlockResult.Mode` remains empty, while direct `Classify` and `ClassifyBatch`
 calls retain their pre-0.6 Block enforcement default internally. Any `Action`
 other than `allow` returns a typed blocking error in Block mode.
-`ModeShadow` and `ModeWarn` return the result unchanged. `New` rejects an empty
-`APIKey` or `APIURL`, an `APIURL` that does not parse, a negative `Timeout`, a
-`Mode` other than empty,
-`shadow`, `warn`, or `block`, a nonempty `Review` other than `standard` or
-`deep`, and a negative `MaxConcurrent` or `MaxQueued`.
+`ModeShadow` and `ModeWarn` return the result unchanged. `New` requires a
+nonempty `APIKey` and a valid HTTP or HTTPS `APIURL` with a hostname. It also
+rejects a negative `Timeout`, a `Mode` other than empty, `shadow`, `warn`, or
+`block`, a nonempty `Review` other than `standard` or `deep`, and a negative
+`MaxConcurrent` or `MaxQueued`.
 
 `BlockResult.Governance` is nil when the response omits it. Otherwise it holds
 `Action`, `PolicyVersion`, and optional `RuleID` (`action`, `policy_version`,
@@ -614,7 +614,8 @@ calls are appropriate for independent events or different conversations.
 
 ## Batch Classification
 
-Use `ClassifyBatch` to classify multiple independent texts in one round-trip:
+Use `ClassifyBatch` to classify up to 100 independent events in one request,
+with one text per event. Split larger batches into multiple calls.
 
 ```go
 results, err := fw.ClassifyBatch(ctx,

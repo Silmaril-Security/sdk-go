@@ -151,6 +151,7 @@ func TestClassifyEndpoints(t *testing.T) {
 		{"https://firewall.test?stage=canary", "https://firewall.test/v2/classify?stage=canary", "https://firewall.test/classify?stage=canary"},
 		{"https://firewall.test/classify?stage=canary&path=/classify", "https://firewall.test/v2/classify?stage=canary&path=/classify", "https://firewall.test/classify?stage=canary&path=/classify"},
 		{"https://firewall.test/alpha/v2/classify/?stage=canary", "https://firewall.test/alpha/v2/classify?stage=canary", "https://firewall.test/alpha/classify?stage=canary"},
+		{"http://localhost:8080/team%2Falpha/classify?next=%2F", "http://localhost:8080/team%2Falpha/v2/classify?next=%2F", "http://localhost:8080/team%2Falpha/classify?next=%2F"},
 	} {
 		t.Run(tc.apiURL, func(t *testing.T) {
 			fw, err := New(Options{APIKey: "sk", APIURL: tc.apiURL})
@@ -167,6 +168,33 @@ func TestClassifyEndpoints(t *testing.T) {
 func TestNewRejectsUnparsableAPIURL(t *testing.T) {
 	if _, err := New(Options{APIKey: "sk", APIURL: "https://firewall.test/%zz/classify"}); err == nil {
 		t.Fatal("expected error for an unparsable APIURL")
+	}
+}
+
+func TestNewRejectsInvalidAPIURLWithoutRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name, apiURL string
+	}{
+		{"missing scheme", "firewall.test/classify"},
+		{"authority without scheme", "//firewall.test/classify"},
+		{"unsupported scheme", "ftp://firewall.test/classify"},
+		{"missing authority", "https:///classify"},
+		{"opaque URL", "https:firewall.test/classify"},
+		{"port without hostname", "http://:8080/classify"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				t.Error("unexpected request during construction")
+				return nil, errors.New("unexpected request")
+			})}
+			fw, err := New(Options{APIKey: "sk", APIURL: tc.apiURL, HTTPClient: client})
+			if err == nil || !strings.HasPrefix(err.Error(), "firewall: parse APIURL: ") {
+				t.Errorf("New error = %v, want an APIURL parse error", err)
+			}
+			if fw != nil {
+				t.Error("New returned a client for an invalid APIURL")
+			}
+		})
 	}
 }
 

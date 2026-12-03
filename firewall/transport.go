@@ -28,6 +28,9 @@ func classifyEndpoints(apiURL string) (current string, legacy string, err error)
 	if err != nil {
 		return "", "", fmt.Errorf("firewall: parse APIURL: %w", err)
 	}
+	if (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
+		return "", "", errors.New("firewall: parse APIURL: expected an HTTP or HTTPS URL with a hostname")
+	}
 	escapedBase, versioned := strings.CutSuffix(strings.TrimSuffix(parsed.EscapedPath(), "/"), classifyPath)
 	if !versioned {
 		escapedBase = strings.TrimSuffix(escapedBase, legacyPath)

@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.2
+
+- Require an HTTP or HTTPS `APIURL` with a hostname in `New`. Invalid
+  endpoints fail before any request or retry.
+- Document that `ClassifyBatch` accepts up to 100 independent events per call.
+
 ## v1.0.1
 
 - Release background classification capacity before an observer runs.
