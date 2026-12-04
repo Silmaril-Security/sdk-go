@@ -152,6 +152,10 @@ func TestClassifyEndpoints(t *testing.T) {
 		{"https://firewall.test/classify?stage=canary&path=/classify", "https://firewall.test/v2/classify?stage=canary&path=/classify", "https://firewall.test/classify?stage=canary&path=/classify"},
 		{"https://firewall.test/alpha/v2/classify/?stage=canary", "https://firewall.test/alpha/v2/classify?stage=canary", "https://firewall.test/alpha/classify?stage=canary"},
 		{"http://localhost:8080/team%2Falpha/classify?next=%2F", "http://localhost:8080/team%2Falpha/v2/classify?next=%2F", "http://localhost:8080/team%2Falpha/classify?next=%2F"},
+		{"https://firewall.test:1/classify", "https://firewall.test:1/v2/classify", "https://firewall.test:1/classify"},
+		{"https://firewall.test:65535", "https://firewall.test:65535/v2/classify", "https://firewall.test:65535/classify"},
+		{"http://[::1]:8080/alpha/classify", "http://[::1]:8080/alpha/v2/classify", "http://[::1]:8080/alpha/classify"},
+		{"HTTPS://Firewall.test/alpha", "https://Firewall.test/alpha/v2/classify", "https://Firewall.test/alpha/classify"},
 	} {
 		t.Run(tc.apiURL, func(t *testing.T) {
 			fw, err := New(Options{APIKey: "sk", APIURL: tc.apiURL})
@@ -181,6 +185,14 @@ func TestNewRejectsInvalidAPIURLWithoutRequest(t *testing.T) {
 		{"missing authority", "https:///classify"},
 		{"opaque URL", "https:firewall.test/classify"},
 		{"port without hostname", "http://:8080/classify"},
+		{"port above range", "https://firewall.test:65536/classify"},
+		{"port far above range", "https://firewall.test:99999999999999999999/classify"},
+		{"port zero", "https://firewall.test:0/classify"},
+		{"empty port", "https://firewall.test:/classify"},
+		{"empty IPv6 port", "http://[::1]:/classify"},
+		{"IPv6 port above range", "http://[::1]:70000/classify"},
+		{"non-numeric port", "https://firewall.test:http/classify"},
+		{"file scheme", "file:///classify"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {

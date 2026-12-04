@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -311,6 +312,11 @@ func (f *Firewall) ClassifyBatch(ctx context.Context, texts []string, opts ...Ba
 	if cfg.requestID == "" {
 		cfg.requestID = newRequestID()
 	}
+	// Own the label slices for the whole call so an observer that edits the
+	// caller's slices cannot change what is attributed after the request is sent.
+	// Cloning preserves nil versus empty.
+	cfg.hooks = slices.Clone(cfg.hooks)
+	cfg.toolNames = slices.Clone(cfg.toolNames)
 	texts = sanitizeTexts(texts)
 	mode, err := f.effectiveMode(cfg.mode, cfg.shadowMode)
 	if err != nil {

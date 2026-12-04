@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.0.3
+
+- Reject an `APIURL` with an empty port or a port outside 1 to 65535 in `New`,
+  so an unusable endpoint fails at construction instead of being retried.
+- Snapshot `WithBatchHooks` and `WithBatchToolNames` once per `ClassifyBatch`
+  call. Observer records and batch error details use the labels that were sent,
+  even if an observer edits the caller's slices.
+
 ## v1.0.2
 
 - Require an HTTP or HTTPS `APIURL` with a hostname in `New`. Invalid

@@ -570,3 +570,47 @@ func TestPromptBlockedErrorAliasesRemainUsable(t *testing.T) {
 		t.Fatal("deprecated aliases should retain error behavior")
 	}
 }
+
+func TestClassifyBatchSnapshotsLabelsBeforeObserver(t *testing.T) {
+	var received batchRequestPayload
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+			t.Error(err)
+		}
+		writeResults(w, blockDecision, blockDecision)
+	}))
+	t.Cleanup(ts.Close)
+
+	hooks := []HookLabel{HookUserInput, HookToolCall}
+	toolNames := []string{"alpha", "beta"}
+	var events []ClassifyEvent
+	fw, err := New(Options{
+		APIKey: "sk",
+		APIURL: ts.URL,
+		OnClassify: func(event ClassifyEvent) {
+			events = append(events, event)
+			hooks[1] = HookToolResponse
+			toolNames[1] = "changed"
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = fw.ClassifyBatch(context.Background(), []string{"one", "two"},
+		WithBatchHooks(hooks), WithBatchToolNames(toolNames))
+	var blockedErr *BatchFirewallBlockedError
+	if !errors.As(err, &blockedErr) || len(blockedErr.Blocked) != 2 {
+		t.Fatalf("error = %v, want two blocked items", err)
+	}
+	if len(received.Hooks) != 2 || received.Hooks[1] != HookToolCall ||
+		len(received.ToolNames) != 2 || received.ToolNames[1] == nil || *received.ToolNames[1] != "beta" {
+		t.Fatalf("sent hooks = %v tool names = %v", received.Hooks, received.ToolNames)
+	}
+	if len(events) != 2 || events[1].Hook != HookToolCall || events[1].ToolName != "beta" {
+		t.Fatalf("events = %+v", events)
+	}
+	if item := blockedErr.Blocked[1]; item.Hook != HookToolCall || item.ToolName != "beta" {
+		t.Fatalf("blocked item = %+v", item)
+	}
+}
