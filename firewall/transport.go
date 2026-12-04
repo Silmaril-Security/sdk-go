@@ -31,6 +31,14 @@ func classifyEndpoints(apiURL string) (current string, legacy string, err error)
 	if (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
 		return "", "", errors.New("firewall: parse APIURL: expected an HTTP or HTTPS URL with a hostname")
 	}
+	if strings.HasSuffix(parsed.Host, ":") {
+		return "", "", errors.New("firewall: parse APIURL: port must not be empty")
+	}
+	if port := parsed.Port(); port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return "", "", fmt.Errorf("firewall: parse APIURL: port %q must be between 1 and 65535", port)
+		}
+	}
 	escapedBase, versioned := strings.CutSuffix(strings.TrimSuffix(parsed.EscapedPath(), "/"), classifyPath)
 	if !versioned {
 		escapedBase = strings.TrimSuffix(escapedBase, legacyPath)
