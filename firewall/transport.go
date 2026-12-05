@@ -125,7 +125,7 @@ func (f *Firewall) postJSON(ctx context.Context, endpoint string, body []byte, o
 		}
 		if isRetryableStatus(resp.StatusCode) && attempt < maxRetries {
 			wait := f.retryDelay(attempt, resp)
-			drainAndClose(resp.Body)
+			_ = resp.Body.Close()
 			if err := waitBeforeRetry(ctx, wait); err != nil {
 				return err
 			}
@@ -280,9 +280,4 @@ func waitBeforeRetry(ctx context.Context, wait time.Duration) error {
 	case <-timer.C:
 		return nil
 	}
-}
-
-func drainAndClose(body io.ReadCloser) {
-	_, _ = io.Copy(io.Discard, body)
-	_ = body.Close()
 }
