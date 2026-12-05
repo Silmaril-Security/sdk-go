@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.0.4
+
+- Close discarded retry responses promptly without waiting for their bodies.
+
 ## v1.0.3
 
 - Reject an `APIURL` with an empty port or a port outside 1 to 65535 in `New`,

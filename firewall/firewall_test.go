@@ -70,16 +70,21 @@ func requireSilmarilMetadata(
 }
 
 type trackingBody struct {
-	reader *strings.Reader
-	closed bool
+	readStarted chan struct{}
+	releaseRead chan struct{}
+	closed      chan struct{}
+	readOnce    sync.Once
+	closeOnce   sync.Once
 }
 
 func (b *trackingBody) Read(p []byte) (int, error) {
-	return b.reader.Read(p)
+	b.readOnce.Do(func() { close(b.readStarted) })
+	<-b.releaseRead
+	return 0, io.EOF
 }
 
 func (b *trackingBody) Close() error {
-	b.closed = true
+	b.closeOnce.Do(func() { close(b.closed) })
 	return nil
 }
 
@@ -666,10 +671,15 @@ func TestClassifyRetriesOn429(t *testing.T) {
 	}
 }
 
-func TestClassifyDrainsRetryBody(t *testing.T) {
-	retryBody := &trackingBody{reader: strings.NewReader("retry body")}
+func TestClassifyClosesRetryBodyWithoutReading(t *testing.T) {
+	retryBody := &trackingBody{
+		readStarted: make(chan struct{}),
+		releaseRead: make(chan struct{}),
+		closed:      make(chan struct{}),
+	}
 	var calls atomic.Int32
 	client := &http.Client{
+		Timeout: 0,
 		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			if calls.Add(1) == 1 {
 				return &http.Response{
@@ -691,14 +701,34 @@ func TestClassifyDrainsRetryBody(t *testing.T) {
 	fw.retryBaseBackoff = time.Millisecond
 	fw.retryJitter = noJitter
 
-	if _, err := fw.Classify(context.Background(), "hi"); err != nil {
-		t.Fatal(err)
+	done := make(chan error, 1)
+	go func() {
+		_, err := fw.Classify(context.Background(), "hi")
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-retryBody.readStarted:
+		close(retryBody.releaseRead)
+		<-done
+		t.Fatal("retry response body was read before close")
+	case <-time.After(time.Second):
+		close(retryBody.releaseRead)
+		t.Fatal("retry stalled on the discarded response body")
 	}
-	if !retryBody.closed {
+	select {
+	case <-retryBody.closed:
+	default:
 		t.Fatal("retry response body was not closed")
 	}
-	if retryBody.reader.Len() != 0 {
-		t.Fatalf("retry response body was not drained; %d bytes remain", retryBody.reader.Len())
+	select {
+	case <-retryBody.readStarted:
+		t.Fatal("retry response body was read")
+	default:
 	}
 }
 
