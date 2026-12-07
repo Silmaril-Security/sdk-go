@@ -101,7 +101,7 @@ func (f *Firewall) postDecisions(ctx context.Context, endpoint string, body []by
 	return resp.decisions(batch)
 }
 
-func (f *Firewall) postJSON(ctx context.Context, endpoint string, body []byte, out any) error {
+func (f *Firewall) postJSON(ctx context.Context, endpoint string, body []byte, out *classifyResponse) error {
 	maxRetries := f.retryBudget(ctx)
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
@@ -135,17 +135,21 @@ func (f *Firewall) postJSON(ctx context.Context, endpoint string, body []byte, o
 			return apiErrorFromResponse(ctx, resp)
 		}
 		observed := &observedBody{body: resp.Body}
-		decodeErr := json.NewDecoder(observed).Decode(out)
+		decoder := json.NewDecoder(observed)
+		var candidate classifyResponse
+		decodeErr := decoder.Decode(&candidate)
+		if decodeErr == nil {
+			decodeErr = checkResponseTail(decoder.Buffered(), observed, resp.ContentLength)
+		}
 		_ = resp.Body.Close()
 		if decodeErr == nil {
+			*out = candidate
 			return nil
 		}
 		if observed.err == nil || !errors.Is(decodeErr, observed.err) {
-			// The decoder failed on the bytes themselves, not on an
-			// interrupted read, so the JSON or its types are wrong.
 			return fmt.Errorf("firewall: decode response: %w", decodeErr)
 		}
-		// The body was interrupted before a complete verdict arrived.
+		// The body was interrupted before its response framing was complete.
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -156,6 +160,34 @@ func (f *Firewall) postJSON(ctx context.Context, endpoint string, body []byte, o
 			continue
 		}
 		return fmt.Errorf("firewall: read response: %w", observed.err)
+	}
+}
+
+// A declared Content-Length bounds the document. For an open-ended stream,
+// check the bytes already buffered and preserve completion on the first verdict.
+func checkResponseTail(buffered io.Reader, body *observedBody, contentLength int64) error {
+	if err := checkJSONWhitespace(buffered); err != nil || contentLength <= 0 {
+		return err
+	}
+	if body.err != nil {
+		return body.err
+	}
+	return checkJSONWhitespace(body)
+}
+
+func checkJSONWhitespace(reader io.Reader) error {
+	var buffer [512]byte
+	for {
+		n, err := reader.Read(buffer[:])
+		if len(bytes.Trim(buffer[:n], " \t\r\n")) != 0 {
+			return errors.New("unexpected data after JSON document")
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 	}
 }
 

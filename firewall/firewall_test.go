@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1290,6 +1291,85 @@ func TestClassifyCancelDuringSuccessBodyIsNotRetried(t *testing.T) {
 	}
 	if got := calls.Load(); got != 1 {
 		t.Errorf("calls = %d, want 1", got)
+	}
+}
+
+func TestClassifyRejectsTrailingResponseData(t *testing.T) {
+	for _, trailing := range []string{" \t\r\n", " {}", " extra data"} {
+		t.Run(strconv.Quote(trailing), func(t *testing.T) {
+			var calls atomic.Int32
+			fw := bodyFirewall(t, &calls, func(int32) io.ReadCloser {
+				return io.NopCloser(strings.NewReader(allowBody + trailing))
+			})
+			result, err := fw.Classify(context.Background(), "hi")
+			if strings.TrimSpace(trailing) == "" {
+				if err != nil || result.Action != ActionAllow {
+					t.Fatalf("result = %+v, err = %v", result, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "unexpected data after JSON document") {
+				t.Fatalf("err = %v, want trailing data error", err)
+			}
+			if got := calls.Load(); got != 1 {
+				t.Fatalf("calls = %d, want 1", got)
+			}
+		})
+	}
+}
+
+func TestClassifyChecksUnbufferedTrailingDataInFramedResponse(t *testing.T) {
+	const tail = " {}"
+	var calls atomic.Int32
+	fw := bodyFirewall(t, &calls, func(int32) io.ReadCloser {
+		return io.NopCloser(io.MultiReader(strings.NewReader(allowBody), strings.NewReader(tail)))
+	})
+	upstream := fw.httpClient.Transport
+	fw.httpClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		resp, err := upstream.RoundTrip(req)
+		if err == nil {
+			resp.ContentLength = int64(len(allowBody) + len(tail))
+		}
+		return resp, err
+	})
+	_, err := fw.Classify(context.Background(), "hi")
+	if err == nil || !strings.Contains(err.Error(), "unexpected data after JSON document") {
+		t.Fatalf("err = %v, want trailing data error", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("calls = %d, want 1", got)
+	}
+}
+
+func TestClassifyRetriesInterruptedFramedResponseTail(t *testing.T) {
+	// The first attempt decodes a v2 verdict before its framed tail fails.
+	// The successful attempt returns v1, so a reused decoded v2 verdict
+	// would incorrectly mask the successful response.
+	const legacy = `{"prediction":"MALICIOUS"}`
+	var calls atomic.Int32
+	fw := bodyFirewall(t, &calls, func(call int32) io.ReadCloser {
+		if call == 1 {
+			return &failingBody{data: allowBody + " ", err: io.ErrUnexpectedEOF}
+		}
+		return io.NopCloser(strings.NewReader(legacy))
+	})
+	upstream := fw.httpClient.Transport
+	fw.httpClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		resp, err := upstream.RoundTrip(req)
+		if err != nil {
+			return nil, err
+		}
+		resp.ContentLength = int64(len(legacy))
+		if calls.Load() == 1 {
+			resp.ContentLength = int64(len(allowBody) + 2)
+		}
+		return resp, nil
+	})
+	result, err := fw.Classify(context.Background(), "hi")
+	var blocked *FirewallBlockedError
+	if !errors.As(err, &blocked) || result.Action != ActionBlock {
+		t.Fatalf("result = %+v, err = %v", result, err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("calls = %d, want 2", got)
 	}
 }
 

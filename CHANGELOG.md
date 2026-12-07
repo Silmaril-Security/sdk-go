@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.0.5
+
+- Reject extra data after classify response JSON while preserving streaming
+  completion for open-ended responses.
+
 ## v1.0.4
 
 - Close discarded retry responses promptly without waiting for their bodies.
