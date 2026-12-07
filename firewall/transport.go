@@ -135,11 +135,14 @@ func (f *Firewall) postJSON(ctx context.Context, endpoint string, body []byte, o
 			return apiErrorFromResponse(ctx, resp)
 		}
 		observed := &observedBody{body: resp.Body}
-		decodeErr := json.NewDecoder(observed).Decode(out)
-		_ = resp.Body.Close()
+		decoder := json.NewDecoder(observed)
+		decodeErr := decoder.Decode(out)
 		if decodeErr == nil {
-			return nil
+			tailErr := checkResponseTail(decoder, resp.ContentLength)
+			_ = resp.Body.Close()
+			return tailErr
 		}
+		_ = resp.Body.Close()
 		if observed.err == nil || !errors.Is(decodeErr, observed.err) {
 			// The decoder failed on the bytes themselves, not on an
 			// interrupted read, so the JSON or its types are wrong.
@@ -157,6 +160,26 @@ func (f *Firewall) postJSON(ctx context.Context, endpoint string, body []byte, o
 		}
 		return fmt.Errorf("firewall: read response: %w", observed.err)
 	}
+}
+
+// A declared Content-Length bounds the document. For an open-ended stream,
+// check the bytes already buffered and preserve completion on the first verdict.
+func checkResponseTail(decoder *json.Decoder, contentLength int64) error {
+	buffered, err := io.ReadAll(decoder.Buffered())
+	if err != nil {
+		return fmt.Errorf("firewall: read response: %w", err)
+	}
+	if len(bytes.Trim(buffered, " \t\r\n")) != 0 {
+		return errors.New("firewall: decode response: unexpected data after JSON document")
+	}
+	if contentLength > 0 {
+		if _, err := decoder.Token(); err == nil {
+			return errors.New("firewall: decode response: unexpected data after JSON document")
+		} else if !errors.Is(err, io.EOF) {
+			return fmt.Errorf("firewall: decode response: %w", err)
+		}
+	}
+	return nil
 }
 
 // observedBody records the first real error its body returns from Read, so a
