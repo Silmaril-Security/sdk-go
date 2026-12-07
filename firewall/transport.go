@@ -101,7 +101,7 @@ func (f *Firewall) postDecisions(ctx context.Context, endpoint string, body []by
 	return resp.decisions(batch)
 }
 
-func (f *Firewall) postJSON(ctx context.Context, endpoint string, body []byte, out any) error {
+func (f *Firewall) postJSON(ctx context.Context, endpoint string, body []byte, out *classifyResponse) error {
 	maxRetries := f.retryBudget(ctx)
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
@@ -136,19 +136,20 @@ func (f *Firewall) postJSON(ctx context.Context, endpoint string, body []byte, o
 		}
 		observed := &observedBody{body: resp.Body}
 		decoder := json.NewDecoder(observed)
-		decodeErr := decoder.Decode(out)
+		var candidate classifyResponse
+		decodeErr := decoder.Decode(&candidate)
 		if decodeErr == nil {
-			tailErr := checkResponseTail(decoder, resp.ContentLength)
-			_ = resp.Body.Close()
-			return tailErr
+			decodeErr = checkResponseTail(decoder.Buffered(), observed, resp.ContentLength)
 		}
 		_ = resp.Body.Close()
+		if decodeErr == nil {
+			*out = candidate
+			return nil
+		}
 		if observed.err == nil || !errors.Is(decodeErr, observed.err) {
-			// The decoder failed on the bytes themselves, not on an
-			// interrupted read, so the JSON or its types are wrong.
 			return fmt.Errorf("firewall: decode response: %w", decodeErr)
 		}
-		// The body was interrupted before a complete verdict arrived.
+		// The body was interrupted before its response framing was complete.
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -164,22 +165,30 @@ func (f *Firewall) postJSON(ctx context.Context, endpoint string, body []byte, o
 
 // A declared Content-Length bounds the document. For an open-ended stream,
 // check the bytes already buffered and preserve completion on the first verdict.
-func checkResponseTail(decoder *json.Decoder, contentLength int64) error {
-	buffered, err := io.ReadAll(decoder.Buffered())
-	if err != nil {
-		return fmt.Errorf("firewall: read response: %w", err)
+func checkResponseTail(buffered io.Reader, body *observedBody, contentLength int64) error {
+	if err := checkJSONWhitespace(buffered); err != nil || contentLength <= 0 {
+		return err
 	}
-	if len(bytes.Trim(buffered, " \t\r\n")) != 0 {
-		return errors.New("firewall: decode response: unexpected data after JSON document")
+	if body.err != nil {
+		return body.err
 	}
-	if contentLength > 0 {
-		if _, err := decoder.Token(); err == nil {
-			return errors.New("firewall: decode response: unexpected data after JSON document")
-		} else if !errors.Is(err, io.EOF) {
-			return fmt.Errorf("firewall: decode response: %w", err)
+	return checkJSONWhitespace(body)
+}
+
+func checkJSONWhitespace(reader io.Reader) error {
+	var buffer [512]byte
+	for {
+		n, err := reader.Read(buffer[:])
+		if len(bytes.Trim(buffer[:n], " \t\r\n")) != 0 {
+			return errors.New("unexpected data after JSON document")
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
 		}
 	}
-	return nil
 }
 
 // observedBody records the first real error its body returns from Read, so a
