@@ -231,7 +231,7 @@ func WithReview(review ReviewLevel) ClassifyOption {
 }
 
 type batchClassifyConfig struct {
-	hooks       []HookLabel
+	hooks       []*HookLabel
 	toolNames   []string
 	metadata    []ClassificationMetadata
 	metadataSet bool
@@ -248,7 +248,37 @@ type BatchClassifyOption func(*batchClassifyConfig)
 // WithBatchHooks sets one hook label per text. A non-nil slice, including an
 // empty one, must match the length of texts; nil omits hooks.
 func WithBatchHooks(hooks []HookLabel) BatchClassifyOption {
-	return func(c *batchClassifyConfig) { c.hooks = hooks }
+	return func(c *batchClassifyConfig) {
+		c.hooks = nil
+		if hooks != nil {
+			labels := make([]HookLabel, len(hooks))
+			copy(labels, hooks)
+			c.hooks = make([]*HookLabel, len(labels))
+			for i := range labels {
+				c.hooks[i] = &labels[i]
+			}
+		}
+	}
+}
+
+// WithBatchNullableHooks sets one optional hook label per text. A nil entry
+// is sent as JSON null to select the API default for that text. A non-nil
+// slice, including an empty one, must match the length of texts; nil omits
+// hooks. The SDK reports nil entries as HookUnknown in events and blocked
+// items. If both batch hook options are supplied, the last one wins.
+func WithBatchNullableHooks(hooks []*HookLabel) BatchClassifyOption {
+	return func(c *batchClassifyConfig) {
+		c.hooks = nil
+		if hooks != nil {
+			c.hooks = make([]*HookLabel, len(hooks))
+			for i, hook := range hooks {
+				if hook != nil {
+					label := *hook
+					c.hooks[i] = &label
+				}
+			}
+		}
+	}
 }
 
 // WithBatchToolNames sets one tool name per text. A non-nil slice, including an

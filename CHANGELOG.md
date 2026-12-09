@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.0.6
+
+- Add `WithBatchNullableHooks` so explicit labels and API-default hooks can
+  share a batch request.
+
 ## v1.0.5
 
 - Reject extra data after classify response JSON while preserving streaming

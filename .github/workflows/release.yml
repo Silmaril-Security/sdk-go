@@ -83,6 +83,8 @@ jobs:
 
       - name: Decide whether to release
         id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/plan-release.sh
 
       - name: Format check
@@ -228,21 +230,12 @@ jobs:
         if: steps.plan.outputs.should_release == 'true'
         env:
           TAG: ${{ steps.plan.outputs.tag }}
+          RELEASE_COMMIT: ${{ steps.plan.outputs.release_commit }}
         run: |
           set -euo pipefail
 
           notes_file="${RUNNER_TEMP}/${TAG}-notes.md"
-          awk -v tag="$TAG" '
-            $0 == "## " tag { found=1; next }
-            found && /^## / { exit }
-            found { print }
-          ' CHANGELOG.md > "$notes_file"
-
-          if ! grep -q '[^[:space:]]' "$notes_file"; then
-            echo "::error::CHANGELOG.md is missing release notes for ${TAG}."
-            exit 1
-          fi
-
+          bash scripts/extract-release-notes.sh "$TAG" "$RELEASE_COMMIT" > "$notes_file"
           echo "notes_file=${notes_file}" >> "$GITHUB_OUTPUT"
 
       - name: Push release tag
@@ -284,6 +277,7 @@ jobs:
             echo "Release $TAG already exists; skipping."
           else
             gh release create "$TAG" \
+              --verify-tag \
               --title "$TAG" \
               --notes-file "$NOTES_FILE"
           fi

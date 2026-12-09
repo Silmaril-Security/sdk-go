@@ -26,7 +26,7 @@ type batchRequestPayload struct {
 	Resources []*GovernanceResource     `json:"resources,omitempty"`
 	Texts     []string                  `json:"texts"`
 	Mode      FirewallMode              `json:"mode,omitempty"`
-	Hooks     []HookLabel               `json:"hooks,omitempty"`
+	Hooks     []*HookLabel              `json:"hooks,omitempty"`
 	ToolNames []*string                 `json:"tool_names,omitempty"`
 	Metadata  []*ClassificationMetadata `json:"metadata,omitempty"`
 	Review    *ReviewLevel              `json:"review,omitempty"`
@@ -312,10 +312,8 @@ func (f *Firewall) ClassifyBatch(ctx context.Context, texts []string, opts ...Ba
 	if cfg.requestID == "" {
 		cfg.requestID = newRequestID()
 	}
-	// Own the label slices for the whole call so an observer that edits the
-	// caller's slices cannot change what is attributed after the request is sent.
-	// Cloning preserves nil versus empty.
-	cfg.hooks = slices.Clone(cfg.hooks)
+	// Like the hook snapshots made by the options, keep a call-owned copy
+	// so an observer cannot change later items' attribution.
 	cfg.toolNames = slices.Clone(cfg.toolNames)
 	texts = sanitizeTexts(texts)
 	mode, err := f.effectiveMode(cfg.mode, cfg.shadowMode)
@@ -511,13 +509,10 @@ func firewallBlockedErrorFromEvent(event ClassifyEvent) *FirewallBlockedError {
 }
 
 func batchHookAt(cfg batchClassifyConfig, index int) HookLabel {
-	if len(cfg.hooks) == 0 {
+	if len(cfg.hooks) == 0 || cfg.hooks[index] == nil {
 		return HookUnknown
 	}
-	if cfg.hooks[index] == "" {
-		return HookUnknown
-	}
-	return cfg.hooks[index]
+	return *cfg.hooks[index]
 }
 
 func batchToolNameAt(cfg batchClassifyConfig, index int) string {

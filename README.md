@@ -527,8 +527,11 @@ firewall.HookUnknown       // "unknown"
 `firewall.PrependHook` and `firewall.PrependToolName` are legacy helpers for
 manual text-prefix integrations. `Classify` and `ClassifyBatch` send hook and
 tool metadata as structured JSON fields, so normal callers should use
-`WithHook`, `WithToolName`, `WithBatchHooks`, and `WithBatchToolNames`. An
-empty batch tool name omits `tool_name` for that item.
+`WithHook`, `WithToolName`, `WithBatchHooks`, and `WithBatchToolNames`. To mix
+explicit labels with API defaults in one batch, use `WithBatchNullableHooks`
+with one `*HookLabel` per text. A nil entry is sent as JSON `null` and selects
+the API default for that item; a nil slice omits the entire `hooks` field.
+An empty batch tool name omits `tool_name` for that item.
 
 ## Request Metadata
 

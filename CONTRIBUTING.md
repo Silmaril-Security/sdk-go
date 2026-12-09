@@ -56,6 +56,11 @@ module tidiness, `go vet`, and race tests, creates and pushes the tag, warms
 the public Go module proxy, and opens the GitHub release from the matching
 changelog section.
 
+If the tag already exists but its GitHub release does not, a main run for the
+same `VERSION` can retry finalization after verifying the tag is on `origin/main`
+and contains the matching `VERSION`. The run leaves the tag untouched and uses
+the changelog from the tagged commit. A completed release is skipped.
+
 Pushing the tag yourself only runs the tag-verification job. That job checks
 the tag against `VERSION` and runs `go test -race ./...`. It does not warm the
 module proxy or create the GitHub release.
