@@ -2,6 +2,7 @@ package releaseplan
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -49,6 +50,7 @@ func TestReleasePlanner(t *testing.T) {
 		outputs := fixture.plan(t, fixture.sha)
 
 		assertOutputs(t, outputs, true, true, fixture.sha)
+		fixture.assertQualification(t, fixture.sha, outputs, fixture.sha)
 	})
 
 	for _, tagType := range []string{"lightweight", "annotated"} {
@@ -66,23 +68,69 @@ func TestReleasePlanner(t *testing.T) {
 
 	t.Run("recover an earlier main tag with unchanged VERSION", func(t *testing.T) {
 		fixture := newGitFixture(t, bashPath, gitPath, plannerPath)
-		fixture.publishTag(t, "annotated", fixture.sha)
+		// The tagged candidate needs a formatting fix and predates both
+		// orchestration scripts. Main fixes the formatting at the same VERSION.
+		fixture.write(t, "candidate.go", "package candidate\nfunc F(){}\n")
+		fixture.git(t, "add", "candidate.go")
+		taggedSHA := fixture.commitMain(t, "unformatted candidate")
+		fixture.publishTag(t, "annotated", taggedSHA)
 		ref := "refs/tags/v" + testVersion
 		tagBefore := fixture.git(t, "ls-remote", "--refs", "origin", ref)
 		fixture.write(t, "CHANGELOG.md", "## v"+testVersion+"\n\nEdited notes on main.\n")
+		fixture.write(t, "candidate.go", "package candidate\n\nfunc F() {}\n")
+		if err := os.Mkdir(filepath.Join(fixture.work, "scripts"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"plan-release.sh", "extract-release-notes.sh"} {
+			data, err := os.ReadFile(filepath.Join(filepath.Dir(plannerPath), name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			fixture.write(t, filepath.Join("scripts", name), string(data))
+		}
+		fixture.git(t, "add", "scripts")
 		laterSHA := fixture.commitMain(t, "later main commit")
+		fixture.plannerPath = filepath.Join(fixture.work, "scripts", "plan-release.sh")
 
+		if output, err := fixture.runWorkflowStep(t, "Format check"); err != nil {
+			t.Fatalf("format check did not pass on later main: %v\n%s", err, output)
+		}
 		outputs := fixture.plan(t, laterSHA)
-		assertOutputs(t, outputs, true, false, fixture.sha)
-		if got := fixture.notes(t, outputs["tag"], outputs["release_commit"]); strings.TrimSpace(got) != "Original release notes." {
+		assertOutputs(t, outputs, true, false, taggedSHA)
+		fixture.assertQualification(t, laterSHA, outputs, taggedSHA)
+		if output, err := fixture.runWorkflowStep(t, "Format check"); err == nil {
+			t.Fatalf("later main's formatting fix qualified the tagged candidate:\n%s", output)
+		}
+		for _, name := range []string{"plan-release.sh", "extract-release-notes.sh"} {
+			if _, err := os.Stat(filepath.Join(fixture.work, "scripts", name)); !os.IsNotExist(err) {
+				t.Fatalf("expected no %s in the qualification checkout, stat returned %v", name, err)
+			}
+		}
+		outputDir := t.TempDir()
+		outputFile := filepath.Join(outputDir, "output")
+		fixture.runSuccessfulWorkflowStep(t, "Extract changelog notes",
+			"GITHUB_SHA="+laterSHA, "GITHUB_OUTPUT="+outputFile, "RUNNER_TEMP="+outputDir,
+			"TAG="+outputs["tag"], "RELEASE_COMMIT="+outputs["release_commit"])
+		notes, err := os.ReadFile(readOutputs(t, outputFile)["notes_file"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := string(notes); strings.TrimSpace(got) != "Original release notes." {
 			t.Errorf("notes = %q, want original notes from the tagged commit", got)
 		}
+		fixture.assertBlockedEvidence(t, taggedSHA)
 		if got := fixture.git(t, "ls-remote", "--refs", "origin", ref); got != tagBefore {
 			t.Errorf("remote tag changed: before %q, after %q", tagBefore, got)
 		}
 
+		fixture.git(t, "switch", "main")
 		fixture.releaseStatus = "200"
-		assertOutputs(t, fixture.plan(t, laterSHA), false, false, fixture.sha)
+		outputs = fixture.plan(t, laterSHA)
+		assertOutputs(t, outputs, false, false, taggedSHA)
+		fixture.assertQualification(t, laterSHA, outputs, laterSHA)
+		if output, err := fixture.runWorkflowStep(t, "Format check"); err != nil {
+			t.Fatalf("format check after published-release skip did not use main: %v\n%s", err, output)
+		}
 	})
 
 	t.Run("reject tag outside remote main even at the run SHA", func(t *testing.T) {
@@ -228,10 +276,93 @@ func (f *gitFixture) assertPlanFailure(t *testing.T, sha, diagnostic string) {
 	}
 }
 
-func (f *gitFixture) notes(t *testing.T, tag, sha string) string {
+func (f *gitFixture) assertQualification(t *testing.T, runSHA string, plan map[string]string, wantSHA string) {
 	t.Helper()
-	path := filepath.Join(filepath.Dir(f.plannerPath), "extract-release-notes.sh")
-	return f.command(t, f.work, f.bashPath, path, tag, sha)
+	outputFile := filepath.Join(t.TempDir(), "output")
+	f.runSuccessfulWorkflowStep(t, "Select qualification checkout",
+		"GITHUB_SHA="+runSHA, "GITHUB_OUTPUT="+outputFile,
+		"SHOULD_RELEASE="+plan["should_release"], "RELEASE_COMMIT="+plan["release_commit"])
+	if outputs := readOutputs(t, outputFile); outputs["source_sha"] != wantSHA {
+		t.Errorf("qualification outputs = %v, want source_sha=%s", outputs, wantSHA)
+	}
+	if head := strings.TrimSpace(f.git(t, "rev-parse", "HEAD")); head != wantSHA {
+		t.Errorf("qualification HEAD = %s, want %s", head, wantSHA)
+	}
+}
+
+func (f *gitFixture) assertBlockedEvidence(t *testing.T, wantSHA string) {
+	t.Helper()
+	for _, step := range []string{"Customer journey", "Customer journey with parallel protection"} {
+		if !strings.Contains(workflowStep(t, step), "\n          source-sha: ${{ steps.qualification.outputs.source_sha }}\n") {
+			t.Errorf("%s must record the qualification SHA", step)
+		}
+	}
+	const step = "Check shared runner configuration"
+	if !strings.Contains(workflowStep(t, step), "\n          SOURCE_SHA: ${{ steps.qualification.outputs.source_sha }}\n") {
+		t.Fatalf("%s must use the qualification SHA for blocked evidence", step)
+	}
+	artifacts := t.TempDir()
+	output, err := f.runWorkflowStep(t, step,
+		"APP_KEY=", "APP_ID=", "SOURCE_SHA="+wantSHA,
+		"GITHUB_OUTPUT="+filepath.Join(artifacts, "output"),
+		"GITHUB_STEP_SUMMARY="+filepath.Join(artifacts, "summary"))
+	if err == nil {
+		t.Fatalf("unconfigured qualification did not fail:\n%s", output)
+	}
+	data, err := os.ReadFile(filepath.Join(f.work, "results", "result.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Status    string `json:"status"`
+		SourceSHA string `json:"source_sha"`
+	}
+	if err := json.Unmarshal(data, &result); err != nil || result.Status != "BLOCKED" || result.SourceSHA != wantSHA {
+		t.Errorf("blocked evidence = %s (error: %v), want BLOCKED at %s", data, err, wantSHA)
+	}
+}
+
+func workflowStep(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Scope this to the release workflow's step indentation; no YAML
+	// dependency is needed to exercise its inline shell in a local fixture.
+	_, after, ok := strings.Cut(string(data), "\n      - name: "+name+"\n")
+	if !ok {
+		t.Fatalf("workflow step %q not found", name)
+	}
+	step, _, _ := strings.Cut(after, "\n      - ")
+	return step + "\n"
+}
+
+func (f *gitFixture) runWorkflowStep(t *testing.T, name string, env ...string) (string, error) {
+	t.Helper()
+	_, script, ok := strings.Cut("\n"+workflowStep(t, name), "\n        run: ")
+	if !ok {
+		t.Fatalf("workflow step %q has no run script", name)
+	}
+	if block, ok := strings.CutPrefix(script, "|\n"); ok {
+		lines := strings.Split(block, "\n")
+		for i, line := range lines {
+			lines[i] = strings.TrimPrefix(line, "          ")
+		}
+		script = strings.Join(lines, "\n")
+	}
+	cmd := exec.Command(f.bashPath, "-e", "-o", "pipefail", "-c", script)
+	cmd.Dir = f.work
+	cmd.Env = append(append([]string{}, f.env...), env...)
+	output, err := cmd.CombinedOutput()
+	return string(output), err
+}
+
+func (f *gitFixture) runSuccessfulWorkflowStep(t *testing.T, name string, env ...string) {
+	t.Helper()
+	if output, err := f.runWorkflowStep(t, name, env...); err != nil {
+		t.Fatalf("workflow step %q failed: %v\n%s", name, err, output)
+	}
 }
 
 func (f *gitFixture) runPlanner(sha, outputFile string) (string, error) {
