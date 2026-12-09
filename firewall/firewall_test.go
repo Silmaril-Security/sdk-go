@@ -366,7 +366,7 @@ func TestClassifyBatchHappyPath(t *testing.T) {
 	if !reflect.DeepEqual(results, want) {
 		t.Errorf("results = %+v, want %+v", results, want)
 	}
-	if len(gotPayload.Hooks) != 2 || gotPayload.Hooks[0] != HookUserInput || gotPayload.Hooks[1] != HookUserInput {
+	if !reflect.DeepEqual(gotPayload.Hooks, []*HookLabel{ptr(HookUserInput), ptr(HookUserInput)}) {
 		t.Errorf("hooks = %v", gotPayload.Hooks)
 	}
 	if len(gotPayload.ToolNames) != 2 || gotPayload.ToolNames[0] == nil || *gotPayload.ToolNames[0] != "read_file" || gotPayload.ToolNames[1] != nil {

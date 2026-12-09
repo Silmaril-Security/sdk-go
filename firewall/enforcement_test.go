@@ -603,7 +603,7 @@ func TestClassifyBatchSnapshotsLabelsBeforeObserver(t *testing.T) {
 	if !errors.As(err, &blockedErr) || len(blockedErr.Blocked) != 2 {
 		t.Fatalf("error = %v, want two blocked items", err)
 	}
-	if len(received.Hooks) != 2 || received.Hooks[1] != HookToolCall ||
+	if len(received.Hooks) != 2 || received.Hooks[1] == nil || *received.Hooks[1] != HookToolCall ||
 		len(received.ToolNames) != 2 || received.ToolNames[1] == nil || *received.ToolNames[1] != "beta" {
 		t.Fatalf("sent hooks = %v tool names = %v", received.Hooks, received.ToolNames)
 	}

@@ -4,6 +4,7 @@ set -euo pipefail
 
 version="$(tr -d '[:space:]' < VERSION)"
 tag="v${version}"
+release_commit="$GITHUB_SHA"
 
 if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([a-zA-Z0-9.-]+)?$ ]]; then
   echo "::error::Invalid VERSION: $version"
@@ -17,17 +18,31 @@ set -e
 
 case "$lookup_status" in
   0)
-    git fetch --no-tags origin "refs/tags/${tag}:refs/tags/${tag}"
-    tag_commit="$(git rev-parse --verify "refs/tags/${tag}^{commit}")"
+    git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main" \
+      "refs/tags/${tag}:refs/tags/${tag}"
+    release_commit="$(git rev-parse --verify "refs/tags/${tag}^{commit}")"
+    if ! git merge-base --is-ancestor "$release_commit" refs/remotes/origin/main; then
+      echo "::error::Tag $tag does not point to a commit on origin/main."
+      exit 1
+    fi
+    tagged_version="$(git show "${release_commit}:VERSION" | tr -d '[:space:]')"
+    if [[ "$tagged_version" != "$version" ]]; then
+      echo "::error::Tag $tag does not match the VERSION at $release_commit."
+      exit 1
+    fi
 
-    if [[ "$tag_commit" == "$GITHUB_SHA" ]]; then
-      should_release=true
-      create_tag=false
-      echo "Tag $tag already points to $GITHUB_SHA; reconciling release."
-    else
+    create_tag=false
+    # This workflow creates the release only after the module proxy check.
+    # Only an explicit HTTP 404 means it should attempt finalization again.
+    if release_response="$(gh api --include "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}")"; then
       should_release=false
-      create_tag=false
-      echo "Tag $tag points to $tag_commit, not $GITHUB_SHA; skipping release."
+      echo "Release $tag already exists; skipping."
+    elif [[ "$release_response" =~ ^HTTP/[^[:space:]]+[[:space:]]404([[:space:]]|$) ]]; then
+      should_release=true
+      echo "Tag $tag points to verified main commit $release_commit; reconciling release."
+    else
+      echo "::error::Unable to determine whether GitHub release $tag exists."
+      exit 1
     fi
     ;;
   2)
@@ -46,4 +61,5 @@ esac
   echo "create_tag=${create_tag}"
   echo "version=${version}"
   echo "tag=${tag}"
+  echo "release_commit=${release_commit}"
 } >> "$GITHUB_OUTPUT"
