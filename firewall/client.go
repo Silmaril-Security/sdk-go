@@ -45,6 +45,7 @@ type Firewall struct {
 	review           ReviewLevel
 	pending          *pendingVerdicts
 	outcomes         []outcomeRule
+	verdictArrived   func()
 }
 
 // New constructs a Firewall from Options. Returns an error when APIKey or

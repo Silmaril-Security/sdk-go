@@ -12,6 +12,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -56,8 +57,23 @@ func classifyEndpoints(apiURL string) (current string, legacy string, err error)
 	return endpoint(classifyPath), endpoint(legacyPath), nil
 }
 
+var outcomeRefusal = regexp.MustCompile(`^(custom )?outcomes?\b`)
+
 func predatesClassifyV2(status int) bool {
 	return status == http.StatusForbidden || status == http.StatusNotFound || status == http.StatusMethodNotAllowed
+}
+
+func missingRoute(apiErr *APIError) bool {
+	switch apiErr.Status {
+	case http.StatusNotFound, http.StatusMethodNotAllowed:
+		return true
+	case http.StatusForbidden:
+		var answer struct {
+			Message string `json:"message"`
+		}
+		return json.Unmarshal([]byte(apiErr.Body), &answer) == nil && answer.Message == "Missing Authentication Token"
+	}
+	return false
 }
 
 func (f *Firewall) decide(
@@ -104,7 +120,7 @@ func unevaluatedOutcomes(err error) error {
 	switch {
 	case !errors.As(err, &apiErr):
 		return err
-	case predatesClassifyV2(apiErr.Status):
+	case missingRoute(apiErr):
 		return &OutcomesCompatibilityError{Reason: fmt.Sprintf("version 2 of the classify API answered HTTP %d", apiErr.Status), Err: apiErr}
 	case refusesOutcomes(apiErr):
 		return &OutcomesCompatibilityError{Reason: "the deployment refused the request", Err: apiErr}
@@ -124,7 +140,7 @@ func refusesOutcomes(apiErr *APIError) bool {
 	}
 	var reason string
 	if json.Unmarshal(refusal.Detail, &reason) == nil {
-		return strings.Contains(strings.ToLower(reason), "outcome")
+		return outcomeRefusal.MatchString(reason)
 	}
 	var located []json.RawMessage
 	if json.Unmarshal(refusal.Detail, &located) != nil {

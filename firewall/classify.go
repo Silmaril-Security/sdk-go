@@ -251,7 +251,7 @@ func (f *Firewall) rules(cfg classifyConfig) ([]outcomeRule, error) {
 	if err != nil {
 		return nil, err
 	}
-	return rulesFor(merged, cfg.hook), nil
+	return rulesFor(merged, cfg.hook)
 }
 
 func requestGovernanceResource(context *GovernanceContext) (*GovernanceResource, error) {
@@ -419,7 +419,15 @@ func (f *Firewall) classifyBatchRaw(ctx context.Context, texts []string, cfg bat
 		return nil, fmt.Errorf("firewall: governance length %d does not match texts length %d", len(cfg.governance), len(texts))
 	}
 	for i := range texts {
-		if len(customOutcomes(rulesFor(f.outcomes, batchHookAt(cfg, i)))) > 0 {
+		var hook HookLabel
+		if len(cfg.hooks) > 0 && cfg.hooks[i] != nil {
+			hook = *cfg.hooks[i]
+		}
+		rules, err := rulesFor(f.outcomes, hook)
+		if err != nil {
+			return nil, err
+		}
+		if len(customOutcomes(rules)) > 0 {
 			return nil, &OutcomesCompatibilityError{Reason: "ClassifyBatch cannot send custom outcomes; send one Classify per input"}
 		}
 	}

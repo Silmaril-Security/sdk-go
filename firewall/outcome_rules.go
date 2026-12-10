@@ -49,7 +49,9 @@ type OutcomeRule struct {
 	Slug   string
 	Prompt string
 	// Hooks limits the rule to calls with one of these hooks. Nil applies it
-	// to every call; a non-nil empty list is rejected.
+	// to every call; a non-nil empty list is rejected. While a rule with a
+	// Prompt names hooks, a call without a hook returns an error; a rule
+	// without one is not applied to that call.
 	Hooks []HookLabel
 	// Handler defaults to blocking.
 	Handler OutcomeHandler
@@ -119,13 +121,17 @@ func matchResultType[T any](layers ...[]outcomeRule) error {
 	for _, layer := range layers {
 		for _, rule := range layer {
 			if _, matches := rule.typed.(ProtectHandler[T]); rule.typed != nil && !matches {
-				return &FirewallMiddlewareError{Reason: fmt.Sprintf(
-					"the %s rule was declared with WithOutcomes for another result type than this Protect call returns", rule.slug,
-				)}
+				return wrongResultType(rule.slug)
 			}
 		}
 	}
 	return nil
+}
+
+func wrongResultType(slug string) error {
+	return &FirewallMiddlewareError{Reason: fmt.Sprintf(
+		"the %s rule was declared with WithOutcomes for another result type than this Protect call returns", slug,
+	)}
 }
 
 func clientRules(declared []OutcomeRule) []outcomeRule {
@@ -183,14 +189,19 @@ func validateRule(rule outcomeRule) error {
 	return nil
 }
 
-func rulesFor(rules []outcomeRule, hook HookLabel) []outcomeRule {
+func rulesFor(rules []outcomeRule, hook HookLabel) ([]outcomeRule, error) {
 	var applying []outcomeRule
 	for _, rule := range rules {
-		if len(rule.hooks) == 0 || slices.Contains(rule.hooks, hook) {
+		switch {
+		case len(rule.hooks) == 0:
+			applying = append(applying, rule)
+		case hook == "" && rule.prompt != "":
+			return nil, fmt.Errorf("firewall: custom outcome %q is limited to hooks; pass a hook", rule.slug)
+		case slices.Contains(rule.hooks, hook):
 			applying = append(applying, rule)
 		}
 	}
-	return applying
+	return applying, nil
 }
 
 type wireOutcomes []outcomeRule
@@ -274,10 +285,11 @@ func (t *TriggeredOutcomes) UnmarshalJSON(data []byte) error {
 }
 
 func triggeredOutcomes(result BlockResult) []string {
-	if result.Outcomes != "" || result.Outcome == "" {
-		return result.Outcomes.Slugs()
+	slugs := result.Outcomes.Slugs()
+	if result.Outcome != "" && !slices.Contains(slugs, string(result.Outcome)) {
+		slugs = append(slugs, string(result.Outcome))
 	}
-	return []string{string(result.Outcome)}
+	return slugs
 }
 
 func dispatchOrder(rules []outcomeRule, result BlockResult) []string {
@@ -308,13 +320,21 @@ func enforceOutcomes[T any](
 ) (T, error) {
 	var zero T
 	result := event.Result
-	if result.Action == ActionAllow || (result.Mode != "" && result.Mode != ModeBlock) {
+	if !blocks(result) {
 		return proceed(ctx)
 	}
-	blocked := &FirewallBlockedError{PromptText: event.Text, Hook: event.Hook, ToolName: event.ToolName, Result: result}
+	blocked := event.blocked()
 	triggered := dispatchOrder(rules, result)
 	if (result.Governance != nil && result.Governance.Action == GovernanceBlock) || len(triggered) == 0 {
 		return zero, blocked
+	}
+	metadata := make([]ClassificationMetadata, len(triggered))
+	for i := range triggered {
+		copied, err := copyMetadata(event.Metadata)
+		if err != nil {
+			return zero, err
+		}
+		metadata[i] = copied
 	}
 	var run func(index int) ProtectNextFunc[T]
 	run = func(index int) ProtectNextFunc[T] {
@@ -329,25 +349,26 @@ func enforceOutcomes[T any](
 			}
 			handled := event
 			handled.Outcome = outcome
-			handled.Metadata, _ = copyMetadata(event.Metadata)
+			handled.Metadata = metadata[index]
 			next := once(outcome, run(index+1))
+			returned := false
 			if rules[at].typed != nil {
 				handler, matches := rules[at].typed.(ProtectHandler[T])
 				if !matches {
-					return zero, &FirewallMiddlewareError{Reason: fmt.Sprintf(
-						"the %s rule was declared with WithOutcomes for another result type than this Protect call returns", outcome,
-					)}
+					return zero, wrongResultType(outcome)
 				}
-				defer next.guard(abort)
+				defer next.guard(abort, &returned)
 				value, err := handler(ctx, &handled, next.call)
+				returned = true
 				next.settle(abort, err, true)
 				return value, err
 			}
-			defer next.guard(abort)
+			defer next.guard(abort, &returned)
 			err := rules[at].client(ctx, &handled, func(ctx context.Context) error {
 				_, err := next.call(ctx)
 				return err
 			})
+			returned = true
 			called, value, nextErr := next.settle(abort, err, false)
 			switch {
 			case err != nil:
@@ -410,13 +431,12 @@ func (c *continuation[T]) end() bool {
 	return c.called
 }
 
-func (c *continuation[T]) settle(abort context.CancelCauseFunc, failure error, replacing bool) (bool, T, error) {
+func (c *continuation[T]) join(abort context.CancelCauseFunc, failure error, replacing bool) bool {
 	if failure != nil {
 		abort(failure)
 	}
 	if !c.end() {
-		var zero T
-		return false, zero, nil
+		return false
 	}
 	select {
 	case <-c.done:
@@ -426,16 +446,26 @@ func (c *continuation[T]) settle(abort context.CancelCauseFunc, failure error, r
 		}
 		<-c.done
 	}
+	return true
+}
+
+func (c *continuation[T]) settle(abort context.CancelCauseFunc, failure error, replacing bool) (bool, T, error) {
+	var zero T
+	if !c.join(abort, failure, replacing) {
+		return false, zero, nil
+	}
 	if c.panicked != nil {
 		panic(c.panicked)
 	}
 	return true, c.value, c.err
 }
 
-func (c *continuation[T]) guard(abort context.CancelCauseFunc) {
+func (c *continuation[T]) guard(abort context.CancelCauseFunc, returned *bool) {
 	if recovered := recover(); recovered != nil {
-		c.settle(abort, errHandlerPanicked, false)
+		c.join(abort, errHandlerPanicked, false)
 		panic(recovered)
 	}
-	c.end()
+	if !*returned {
+		c.settle(abort, errHandlerExited, false)
+	}
 }

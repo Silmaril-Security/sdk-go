@@ -137,6 +137,9 @@ func ProtectWithOutput[T any](
 			}
 		}()
 		<-pending.done
+		if f.verdictArrived != nil {
+			f.verdictArrived()
+		}
 		if !stage.CompareAndSwap(awaitingVerdict, deciding) {
 			return
 		}
@@ -177,14 +180,13 @@ func ProtectWithOutput[T any](
 		operationT, operationEr = operation(operationCtx)
 		returned = true
 	}()
-	if operationEr != nil && stage.CompareAndSwap(awaitingVerdict, abandoned) {
+	if operationEr != nil && abandon(pending, &stage) {
 		<-pending.done
 		switch {
 		case pending.err != nil:
 			return zero, pending.err
 		case blocks(pending.result):
-			event := outcomeEvent(pending.result, text, input)
-			return zero, &FirewallBlockedError{PromptText: event.Text, Hook: event.Hook, ToolName: event.ToolName, Result: event.Result}
+			return zero, outcomeEvent(pending.result, text, input).blocked()
 		}
 		return zero, operationEr
 	}
@@ -221,6 +223,15 @@ const (
 	abandoned
 )
 
+func abandon(pending *verdict, stage *atomic.Int32) bool {
+	select {
+	case <-pending.done:
+		return false
+	default:
+		return stage.CompareAndSwap(awaitingVerdict, abandoned)
+	}
+}
+
 func outcomeEvent(result BlockResult, text string, cfg classifyConfig) OutcomeContext {
 	hook := cfg.hook
 	if hook == "" {
@@ -228,9 +239,13 @@ func outcomeEvent(result BlockResult, text string, cfg classifyConfig) OutcomeCo
 	}
 	event := OutcomeContext{Result: result, Hook: hook, Text: sanitizeText(text), ToolName: cfg.toolName}
 	if cfg.metadata != nil {
-		event.Metadata, _ = copyMetadata(*cfg.metadata)
+		event.Metadata = *cfg.metadata
 	}
 	return event
+}
+
+func (e OutcomeContext) blocked() *FirewallBlockedError {
+	return &FirewallBlockedError{PromptText: e.Text, Hook: e.Hook, ToolName: e.ToolName, Result: e.Result}
 }
 
 func blocks(result BlockResult) bool {
@@ -266,12 +281,12 @@ func snapshotClassifyConfig(cfg classifyConfig) (classifyConfig, error) {
 // checks leave the queue, so callbacks may call Flush themselves.
 //
 // Flush returns an OutcomesCompatibilityError when a background check's
-// custom outcomes were not evaluated: to every Flush waiting at that moment,
-// and not again after.
+// custom outcomes were not evaluated: to every Flush waiting when the check
+// failed. A later Flush does not return it.
 func (f *Firewall) Flush(ctx context.Context) error {
-	f.pending.enterFlush()
+	waiter := f.pending.enterFlush()
 	err := f.pending.drain(ctx)
-	if unevaluated := f.pending.leaveFlush(err == nil); unevaluated != nil {
+	if unevaluated := f.pending.leaveFlush(waiter, err == nil); unevaluated != nil {
 		return unevaluated
 	}
 	return err

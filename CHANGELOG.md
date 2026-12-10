@@ -19,10 +19,21 @@
   again on the caller's goroutine, also from a `next` called on another
   goroutine, and an operation's panic no longer leaves a goroutine behind.
 - Add `OutcomesCompatibilityError`, returned when custom outcomes were sent and
-  the deployment did not evaluate them: version 2 answered 403, 404 or 405, refused
-  them with a 422, or answered without them. A call with outcomes never falls
-  back to version 1. Add `FirewallMiddlewareError`. `Flush` can return the
-  compatibility error of a background check.
+  the deployment did not evaluate them: version 2 answered 404 or 405, or 403
+  with API Gateway's missing-route answer, refused them with a 422 whose
+  `detail` starts with `outcome`, `outcomes` or `custom outcomes` or whose
+  `loc` names `outcomes`, or answered without them. Any other 403 stays an
+  `APIError`. A call with outcomes never falls back to version 1. Add
+  `FirewallMiddlewareError`. `Flush` returns the compatibility error of a
+  background check to every `Flush` waiting when the check failed, and not to
+  a later one.
+- A call without a hook returns an error before anything is sent while a rule
+  with a prompt names `Hooks`, because the API has no default hook. A rule
+  without a prompt that names `Hooks` is not applied to such a call, so its
+  outcome blocks.
+- An outcome is triggered when it is in `BlockResult.Outcomes` or is
+  `BlockResult.Outcome`. A handler that exits its goroutine waits for a `next`
+  it started, and a handler's own panic is raised over one from that `next`.
 - Validate only a slug's shape on the client. The deployment refuses a custom
   slug that clashes with one of its built-in outcomes.
 - Deprecate `ClassifyBatch`. Send one `Classify` per input. It returns

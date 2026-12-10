@@ -52,28 +52,29 @@ type pendingVerdicts struct {
 	background  int
 	outstanding int
 	idle        []chan struct{}
+	flushes     []*flushWaiter
+}
+
+type flushWaiter struct {
 	unevaluated *OutcomesCompatibilityError
-	flushing    int
 }
 
-func (p *pendingVerdicts) enterFlush() {
+func (p *pendingVerdicts) enterFlush() *flushWaiter {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.flushing++
+	waiter := &flushWaiter{}
+	p.flushes = append(p.flushes, waiter)
+	return waiter
 }
 
-func (p *pendingVerdicts) leaveFlush(completed bool) *OutcomesCompatibilityError {
+func (p *pendingVerdicts) leaveFlush(waiter *flushWaiter, completed bool) *OutcomesCompatibilityError {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.flushing--
+	p.flushes = slices.DeleteFunc(p.flushes, func(registered *flushWaiter) bool { return registered == waiter })
 	if !completed {
 		return nil
 	}
-	unevaluated := p.unevaluated
-	if p.flushing == 0 {
-		p.unevaluated = nil
-	}
-	return unevaluated
+	return waiter.unevaluated
 }
 
 func newPendingVerdicts(maxConcurrent, maxQueued int) *pendingVerdicts {
@@ -166,8 +167,10 @@ func (p *pendingVerdicts) run(
 	var unevaluated *OutcomesCompatibilityError
 	if background && errors.As(started.err, &unevaluated) {
 		p.mu.Lock()
-		if p.unevaluated == nil {
-			p.unevaluated = unevaluated
+		for _, waiter := range p.flushes {
+			if waiter.unevaluated == nil {
+				waiter.unevaluated = unevaluated
+			}
 		}
 		p.mu.Unlock()
 	}
