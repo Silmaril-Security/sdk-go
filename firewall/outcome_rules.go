@@ -437,4 +437,5 @@ func (c *continuation[T]) guard(abort context.CancelCauseFunc) {
 		c.settle(abort, errHandlerPanicked, false)
 		panic(recovered)
 	}
+	c.end()
 }

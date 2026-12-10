@@ -1106,6 +1106,34 @@ func TestAHandlerThatExitsInsideANextOnAnotherGoroutineDoesNotPass(t *testing.T)
 	}
 }
 
+func TestANextSavedByAHandlerThatExitsCannotRunLater(t *testing.T) {
+	_, url := newOutcomeRuntime(t, always(triggeredReply("scraping", "bulk_export")))
+	var saved NextFunc
+	ran := false
+	fw := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{
+		{Slug: "scraping", Prompt: scrapingPrompt, Handler: func(_ context.Context, _ *OutcomeContext, next NextFunc) error {
+			saved = next
+			runtime.Goexit()
+			return nil
+		}},
+		{Slug: "bulk_export", Prompt: exportPrompt, Handler: func(ctx context.Context, _ *OutcomeContext, next NextFunc) error {
+			ran = true
+			return next(ctx)
+		}},
+	}})
+
+	if _, err := Protect(context.Background(), fw, "event", answer); err == nil {
+		t.Fatal("Protect passed a blocked event whose handler exited its goroutine")
+	}
+	var misuse *FirewallMiddlewareError
+	if err := saved(context.Background()); !errors.As(err, &misuse) {
+		t.Fatalf("saved next = %v, want FirewallMiddlewareError", err)
+	}
+	if ran {
+		t.Fatal("a saved next ran a later handler after the call ended")
+	}
+}
+
 func TestACallRuleWithoutAPromptCannotReplaceACustomOutcome(t *testing.T) {
 	runtime, url := newOutcomeRuntime(t, always(allowedReply()))
 	handle := func(ctx context.Context, _ *OutcomeContext, next ProtectNextFunc[string]) (string, error) {
