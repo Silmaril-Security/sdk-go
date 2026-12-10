@@ -1,5 +1,29 @@
 # Changelog
 
+## v1.1.0
+
+- Add custom outcomes (Classify contract 2.1.0). Rules are set with
+  `Options.Outcomes` on the client or `WithOutcomes` on a call, are sent as a
+  flat `{slug: prompt}` object in declaration order, and every triggered
+  outcome is returned in `BlockResult.Outcomes`.
+- Add outcome handlers. In Block mode `Protect` runs each triggered outcome's
+  handler, built-in outcomes first and then custom outcomes as declared. A
+  client handler continues with `next` or keeps the block; a `ProtectHandler[T]`
+  can also return a value that replaces the operation's result.
+- An operation that fails before the verdict returns its error, or the block
+  when the verdict blocks, without running handlers; after the verdict a
+  failure reaches the handlers through `next`. A handler's panic is raised
+  again on the caller's goroutine, and an operation's panic no longer leaves a
+  goroutine behind.
+- Add `OutcomesCompatibilityError`, returned when custom outcomes were sent and
+  the deployment did not evaluate them, and `FirewallMiddlewareError`. A
+  version 1 deployment is never sent the outcomes. `Flush` can return the
+  compatibility error of a background check.
+- Deprecate `ClassifyBatch`. Send one `Classify` per input. It returns
+  `OutcomesCompatibilityError` when an item's hook would send custom outcomes.
+- Read a version 1 `primary_outcome` that is not text as no outcome instead of
+  failing the call.
+
 ## v1.0.6
 
 - Add `WithBatchNullableHooks` so explicit labels and API-default hooks can

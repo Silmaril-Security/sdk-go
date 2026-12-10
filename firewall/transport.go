@@ -66,31 +66,67 @@ func (f *Firewall) decide(
 	inputs int,
 	requestedMode FirewallMode,
 	review *ReviewLevel,
+	outcomesSent bool,
 ) ([]BlockResult, error) {
+	if outcomesSent && f.legacyOnly.Load() {
+		return nil, &OutcomesCompatibilityError{Reason: "the deployment serves version 1 only"}
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("firewall: marshal request: %w", err)
 	}
-	decideAt := func(endpoint string) ([]BlockResult, error) {
+	version1 := body
+	if single, isSingle := payload.(singleRequestPayload); isSingle && outcomesSent {
+		single.Outcomes = nil
+		if version1, err = json.Marshal(single); err != nil {
+			return nil, fmt.Errorf("firewall: marshal request: %w", err)
+		}
+	}
+	decideAt := func(endpoint string, body []byte, outcomesSent bool) ([]BlockResult, error) {
 		resp, err := f.postDecisions(ctx, endpoint, body, batch)
 		if err != nil {
 			return nil, err
 		}
-		return blockResults(resp, inputs, requestedMode, review)
+		return blockResults(resp, inputs, requestedMode, review, outcomesSent)
 	}
+	var unserved error
 	if !f.legacyOnly.Load() {
-		results, err := decideAt(f.classifyURL)
+		results, err := decideAt(f.classifyURL, body, outcomesSent)
 		var apiErr *APIError
-		if !errors.As(err, &apiErr) || !predatesClassifyV2(apiErr.Status) {
+		if !errors.As(err, &apiErr) {
 			return results, err
 		}
+		if outcomesSent && refusesOutcomes(apiErr) {
+			return nil, &OutcomesCompatibilityError{Reason: "the deployment refused the request", Err: apiErr}
+		}
+		if !predatesClassifyV2(apiErr.Status) {
+			return results, err
+		}
+		unserved = apiErr
 	}
-	results, err := decideAt(f.legacyURL)
+	results, err := decideAt(f.legacyURL, version1, false)
 	if err != nil {
 		return nil, err
 	}
 	f.legacyOnly.Store(true)
+	if outcomesSent {
+		return nil, &OutcomesCompatibilityError{Reason: "the deployment serves version 1 only", Err: unserved}
+	}
 	return results, nil
+}
+
+func refusesOutcomes(apiErr *APIError) bool {
+	if apiErr.Status != http.StatusUnprocessableEntity {
+		return false
+	}
+	var refusal struct {
+		Detail any `json:"detail"`
+	}
+	if json.Unmarshal([]byte(apiErr.Body), &refusal) != nil {
+		return false
+	}
+	detail, written := refusal.Detail.(string)
+	return written && strings.Contains(strings.ToLower(detail), "outcome")
 }
 
 func (f *Firewall) postDecisions(ctx context.Context, endpoint string, body []byte, batch bool) (decisionResponse, error) {

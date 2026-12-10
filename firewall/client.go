@@ -44,6 +44,7 @@ type Firewall struct {
 	retryJitter      func(time.Duration) time.Duration
 	review           ReviewLevel
 	pending          *pendingVerdicts
+	outcomes         []outcomeRule
 }
 
 // New constructs a Firewall from Options. Returns an error when APIKey or
@@ -76,6 +77,10 @@ func New(opts Options) (*Firewall, error) {
 		return nil, err
 	}
 	maxQueued, err := limitOrDefault("MaxQueued", opts.MaxQueued, defaultMaxQueued)
+	if err != nil {
+		return nil, err
+	}
+	outcomes, err := mergeRules(clientRules(opts.Outcomes))
 	if err != nil {
 		return nil, err
 	}
@@ -113,6 +118,7 @@ func New(opts Options) (*Firewall, error) {
 		retryJitter:      fullJitter,
 		review:           opts.Review,
 		pending:          newPendingVerdicts(maxConcurrent, maxQueued),
+		outcomes:         outcomes,
 	}, nil
 }
 

@@ -4,6 +4,7 @@ package firewall
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 )
@@ -51,6 +52,28 @@ type pendingVerdicts struct {
 	background  int
 	outstanding int
 	idle        []chan struct{}
+	unevaluated *OutcomesCompatibilityError
+	flushing    int
+}
+
+func (p *pendingVerdicts) enterFlush() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.flushing++
+}
+
+func (p *pendingVerdicts) leaveFlush(completed bool) *OutcomesCompatibilityError {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.flushing--
+	if !completed {
+		return nil
+	}
+	unevaluated := p.unevaluated
+	if p.flushing == 0 {
+		p.unevaluated = nil
+	}
+	return unevaluated
 }
 
 func newPendingVerdicts(maxConcurrent, maxQueued int) *pendingVerdicts {
@@ -140,6 +163,14 @@ func (p *pendingVerdicts) run(
 	started.result, started.err = call(context.WithValue(ctx, queuedObserverKey{}, &observer))
 	<-p.slots
 	classified = true
+	var unevaluated *OutcomesCompatibilityError
+	if background && errors.As(started.err, &unevaluated) {
+		p.mu.Lock()
+		if p.unevaluated == nil {
+			p.unevaluated = unevaluated
+		}
+		p.mu.Unlock()
+	}
 }
 
 func (p *pendingVerdicts) finish(conversation string, finished *verdict, background bool) {

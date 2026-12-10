@@ -25,6 +25,7 @@ type wireDecision struct {
 	Confidence *string             `json:"confidence"`
 	Severity   *string             `json:"severity"`
 	Outcome    *string             `json:"outcome"`
+	Outcomes   []string            `json:"outcomes,omitempty"`
 	Governance *GovernanceDecision `json:"governance"`
 	ModelID    *string             `json:"model_id"`
 }

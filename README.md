@@ -340,6 +340,92 @@ Outcome taxonomy:
 - `abuse`: content or actions that violate the tenant's acceptable-use policy.
 - `traditional_ai_abuse`: unsafe AI assistance outside the concrete security outcome classes.
 
+## Custom Outcomes
+
+A custom outcome is a rule you write in a sentence. The Firewall evaluates it
+beside the built-in security outcomes and reports every outcome that triggered
+in `BlockResult.Outcomes`.
+
+```go
+fw, err := firewall.New(firewall.Options{
+    APIKey: os.Getenv("SILMARIL_API_KEY"),
+    APIURL: os.Getenv("SILMARIL_API_URL"),
+    Outcomes: []firewall.OutcomeRule{
+        {Slug: "refund_fraud", Prompt: "Fabricated non-delivery claims, altered receipts, or refund social engineering."},
+        {
+            Slug:   "bulk_data_export",
+            Prompt: "Exporting or querying bulk customer records beyond a single support ticket.",
+            Hooks:  []firewall.HookLabel{firewall.HookToolResponse},
+            Handler: func(ctx context.Context, event *firewall.OutcomeContext, next firewall.NextFunc) error {
+                audit.Record(ctx, event.Outcome, event.ToolName)
+                return next(ctx)
+            },
+        },
+        {
+            Slug: "secret_exposure",
+            Handler: func(_ context.Context, event *firewall.OutcomeContext, _ firewall.NextFunc) error {
+                return fmt.Errorf("credentials are not allowed in %s", event.Hook)
+            },
+        },
+    },
+})
+```
+
+`Protect` runs the operation beside the check and keeps it running while
+handlers decide, so a handler can only discard a result, not prevent its side
+effects. Check a tool's arguments with `Classify` before running a tool that
+writes.
+
+- A rule has a `Slug` matching `^[a-z][a-z0-9_]{0,63}$` that is not a reserved
+  name, and a non-blank, valid UTF-8 `Prompt`. A built-in security outcome
+  such as `secret_exposure` takes `Hooks` and `Handler` and no `Prompt`.
+- Rules are set on the client with `Options.Outcomes` and on one call with
+  `WithOutcomes`. A call rule is added after the client's, and one that
+  repeats a slug replaces the earlier rule in place. A rule that names `Hooks`
+  applies, and is sent, only on calls with one of those hooks. Leave `Hooks`
+  nil to apply a rule to every call; an empty list and the `unknown` hook are
+  refused.
+- Only the flat `{slug: prompt}` object is sent, in declaration order.
+  `BlockResult.Outcomes.Slugs()` lists what triggered and `Has(slug)` tests
+  for one.
+
+### Handlers
+
+In Block mode, `Protect` runs each triggered outcome's handler: built-in
+security outcomes first, then custom outcomes in the order you declared them,
+whatever order the verdict lists them in. A rule without a handler blocks.
+
+- An `OutcomeHandler` on the client returns `next(ctx)` to continue to the
+  next triggered outcome and finally the operation. Returning `nil` without
+  calling `next` leaves the block standing; returning an error ends the call
+  with it.
+- A `ProtectHandler[T]`, given to one call with `WithOutcomes[T]`, can also
+  return a value of the operation's result type. Returned without calling
+  `next`, it replaces the result and cancels the operation. Returned after
+  `next`, it still gets `ProtectWithOutput`'s output check.
+- `next` can be called once, and only while its handler runs; otherwise it
+  returns `*firewall.FirewallMiddlewareError`. So does a `WithOutcomes[T]` rule
+  used with a `Protect` call of another result type.
+- An operation that fails before the verdict arrives returns its error once
+  the verdict is in, or the block when the verdict blocks, and no handler
+  runs. Once the verdict has arrived, a failure reaches the handlers through
+  `next`, so a handler can recover from it.
+- A handler's panic is raised again on the goroutine that called `Protect`.
+
+Handlers do not run in Shadow or Warn mode, and `Classify` never runs them. A
+governance block, or a model block that names no outcome, ends the call before
+any handler runs.
+
+### Deployments that do not evaluate custom outcomes
+
+When a call sends custom outcomes and the deployment answers without
+evaluating them, or refuses them as invalid with a 422, the call returns
+`*firewall.OutcomesCompatibilityError` instead of treating the answer as a
+pass. A deployment that serves only version 1 of the classify API is
+confirmed with a request without the outcomes and is never sent them. For a
+background check in Shadow or Warn mode, `Flush` returns the error to every
+caller waiting at that moment.
+
 ## Decisions
 
 Each classified text produces one `BlockResult`:
@@ -597,6 +683,8 @@ next event for that conversation.
 - `*firewall.FirewallBlockedError`: returned by `Classify` when the effective mode is block and the result's `Action` is anything other than `allow`. Also returns the `BlockResult`. Carries `PromptText`, `Hook`, `ToolName`, and `Result`.
 - `*firewall.BatchFirewallBlockedError`: returned by `ClassifyBatch` in that same case for one or more inputs, along with the result slice. Carries each blocked item's index, text, hook, tool name, and result.
 - `*firewall.ReviewCompatibilityError`: returned when an explicit `review` selection is missing from the top-level response, is not a string, or does not equal the requested `standard` or `deep` string. Carries `Requested` and `Acknowledged`. That error does not schedule another attempt.
+- `*firewall.OutcomesCompatibilityError`: returned when custom outcomes were sent and the deployment did not evaluate them. Carries `Reason`, and `Err` with the API error behind a refusal or a version 1 fallback, which `errors.As` reaches.
+- `*firewall.FirewallMiddlewareError`: returned when an outcome handler calls `next` twice or after it returned, or when a `WithOutcomes[T]` rule meets a `Protect` call of another result type.
 
 `PromptBlockedError` and `BatchPromptBlockedError` remain deprecated aliases of
 those types.
@@ -616,6 +704,10 @@ and wait for each call before the next event in that conversation. Concurrent
 calls are appropriate for independent events or different conversations.
 
 ## Batch Classification
+
+`ClassifyBatch` is deprecated. Send one `Classify` per input instead; a batch
+cannot carry custom outcomes, so it returns `*firewall.OutcomesCompatibilityError`
+when an item's hook would send one of the client's.
 
 Use `ClassifyBatch` to classify up to 100 independent events in one request,
 with one text per event. Split larger batches into multiple calls.
