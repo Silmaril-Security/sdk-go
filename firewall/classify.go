@@ -247,7 +247,7 @@ func (f *Firewall) classified(ctx context.Context, text string, cfg classifyConf
 }
 
 func (f *Firewall) rules(cfg classifyConfig) ([]outcomeRule, error) {
-	merged, err := mergeRules(f.outcomes, cfg.outcomes)
+	merged, err := mergeRules(append([][]outcomeRule{f.outcomes}, cfg.outcomes...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -324,20 +324,20 @@ func (f *Firewall) classifySingleRaw(ctx context.Context, text string, cfg class
 func blockResults(
 	resp decisionResponse, inputs int, requestedMode FirewallMode, review *ReviewLevel, outcomesSent bool,
 ) ([]BlockResult, error) {
-	if err := verifyReviewAcknowledgement(review, resp.Review); err != nil {
-		return nil, err
-	}
 	if outcomesSent && resp.legacy {
 		return nil, &OutcomesCompatibilityError{Reason: "the deployment answered with a version 1 response"}
+	}
+	if outcomesSent && slices.ContainsFunc(resp.Results, func(item decision) bool { return !item.Outcomes.reported }) {
+		return nil, &OutcomesCompatibilityError{Reason: "the response has no outcomes field"}
+	}
+	if err := verifyReviewAcknowledgement(review, resp.Review); err != nil {
+		return nil, err
 	}
 	if len(resp.Results) != inputs {
 		return nil, fmt.Errorf("firewall: results length %d does not match texts length %d", len(resp.Results), inputs)
 	}
 	results := make([]BlockResult, inputs)
 	for i, item := range resp.Results {
-		if outcomesSent && !item.Outcomes.reported {
-			return nil, &OutcomesCompatibilityError{Reason: "the response has no outcomes field"}
-		}
 		result, err := blockResultFromDecision(item, requestedMode, outcomesSent)
 		if err != nil {
 			return nil, err

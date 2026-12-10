@@ -114,12 +114,12 @@ func TestOutcomesAreSentAsOneFlatMapInDeclarationOrder(t *testing.T) {
 
 func TestUnusableRulesAreRefused(t *testing.T) {
 	for name, rule := range map[string]OutcomeRule{
-		"reserved slug":        {Slug: "clean", Prompt: scrapingPrompt},
-		"malformed slug":       {Slug: "Scraping", Prompt: scrapingPrompt},
-		"blank prompt":         {Slug: "scraping", Prompt: " "},
-		"built-in with prompt": {Slug: "secret_exposure", Prompt: scrapingPrompt},
-		"unknown hook":         {Slug: "scraping", Prompt: scrapingPrompt, Hooks: []HookLabel{HookUnknown}},
-		"invalid UTF-8":        {Slug: "scraping", Prompt: "Truncated \xf0\x9f"},
+		"malformed slug":             {Slug: "Scraping", Prompt: scrapingPrompt},
+		"blank prompt":               {Slug: "scraping", Prompt: " "},
+		"neither prompt nor handler": {Slug: "scraping"},
+		"unknown hook":               {Slug: "scraping", Prompt: scrapingPrompt, Hooks: []HookLabel{HookUnknown}},
+		"invalid UTF-8":              {Slug: "scraping", Prompt: "Truncated \xf0\x9f"},
+		"separator-only prompt":      {Slug: "scraping", Prompt: "\x1c"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := New(Options{APIKey: "sk", APIURL: "https://firewall.test", Outcomes: []OutcomeRule{rule}}); err == nil {
@@ -129,8 +129,26 @@ func TestUnusableRulesAreRefused(t *testing.T) {
 	}
 }
 
-func TestHandlersRunBuiltInFirstThenCustomAsDeclared(t *testing.T) {
-	_, url := newOutcomeRuntime(t, always(triggeredReply("bulk_export", "legacy_outcome", "scraping", "secret_exposure")))
+func TestAnyWellFormedSlugIsLeftToTheDeployment(t *testing.T) {
+	handle := func(ctx context.Context, _ *OutcomeContext, next NextFunc) error { return next(ctx) }
+	runtime, url := newOutcomeRuntime(t, always(allowedReply()))
+	fw := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{
+		{Slug: "information_disclosure", Prompt: scrapingPrompt},
+		{Slug: "constructor", Prompt: exportPrompt},
+		{Slug: "prompt_attack", Handler: handle},
+		{Slug: "traditional_ai_abuse", Handler: handle},
+	}})
+
+	if _, err := fw.Classify(context.Background(), "event"); err != nil {
+		t.Fatal(err)
+	}
+	want := `"outcomes":{"information_disclosure":"` + scrapingPrompt + `","constructor":"` + exportPrompt + `"}`
+	if body := runtime.seen()[0].body; !strings.Contains(body, want) {
+		t.Fatalf("request = %s, want %s", body, want)
+	}
+}
+func TestHandlersRunRulesWithoutAPromptFirstThenCustomAsDeclared(t *testing.T) {
+	_, url := newOutcomeRuntime(t, always(triggeredReply("bulk_export", "prompt_attack", "scraping", "secret_exposure")))
 	var seen []string
 	record := func(ctx context.Context, event *OutcomeContext, next NextFunc) error {
 		seen = append(seen, event.Outcome)
@@ -140,19 +158,68 @@ func TestHandlersRunBuiltInFirstThenCustomAsDeclared(t *testing.T) {
 		{Slug: "scraping", Prompt: scrapingPrompt, Handler: record},
 		{Slug: "secret_exposure", Handler: record},
 		{Slug: "bulk_export", Prompt: exportPrompt, Handler: record},
+		{Slug: "prompt_attack", Handler: record},
 	}})
 
-	_, err := Protect(context.Background(), fw, "event", answer)
+	got, err := Protect(context.Background(), fw, "event", answer)
 
-	var blocked *FirewallBlockedError
-	if !errors.As(err, &blocked) {
-		t.Fatalf("Protect error = %v, want the undeclared outcome's block", err)
+	if err != nil || got != "answer" {
+		t.Fatalf("Protect = %q, %v, want the operation's result", got, err)
 	}
-	if want := []string{"secret_exposure", "scraping", "bulk_export"}; !slices.Equal(seen, want) {
+	if want := []string{"secret_exposure", "prompt_attack", "scraping", "bulk_export"}; !slices.Equal(seen, want) {
 		t.Fatalf("handlers ran %v, want %v", seen, want)
 	}
 }
 
+func TestAnUndeclaredTriggeredOutcomeBlocksBeforeAnyHandler(t *testing.T) {
+	verdict := triggeredReply("scraping", "legacy_outcome", "secret_exposure", "legacy_outcome")
+	for name, rules := range map[string]func(ran *atomic.Int32) (Options, []ProtectRule[string]){
+		"a typed handler that returns a value without next": func(ran *atomic.Int32) (Options, []ProtectRule[string]) {
+			return Options{}, []ProtectRule[string]{{Slug: "scraping", Prompt: scrapingPrompt,
+				Handler: func(context.Context, *OutcomeContext, ProtectNextFunc[string]) (string, error) {
+					ran.Add(1)
+					return "replacement", nil
+				}}}
+		},
+		"a typed handler that recovers from next's block": func(ran *atomic.Int32) (Options, []ProtectRule[string]) {
+			return Options{}, []ProtectRule[string]{{Slug: "scraping", Prompt: scrapingPrompt,
+				Handler: func(ctx context.Context, _ *OutcomeContext, next ProtectNextFunc[string]) (string, error) {
+					ran.Add(1)
+					if _, err := next(ctx); err != nil {
+						return "fallback", nil
+					}
+					return "answer", nil
+				}}}
+		},
+		"a client handler that swallows next's error": func(ran *atomic.Int32) (Options, []ProtectRule[string]) {
+			return Options{Outcomes: []OutcomeRule{{Slug: "scraping", Prompt: scrapingPrompt,
+				Handler: func(ctx context.Context, _ *OutcomeContext, next NextFunc) error {
+					ran.Add(1)
+					_ = next(ctx)
+					return nil
+				}}}}, nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, url := newOutcomeRuntime(t, always(verdict))
+			var ran atomic.Int32
+			opts, call := rules(&ran)
+			fw := newOutcomeFirewall(t, url, opts)
+
+			got, err := Protect(context.Background(), fw, "event", answer, WithOutcomes(call))
+
+			var blocked *FirewallBlockedError
+			if !errors.As(err, &blocked) || got != "" || ran.Load() != 0 {
+				t.Fatalf("Protect = %q, %v after %d handler runs, want the block before any handler", got, err, ran.Load())
+			}
+			handled := outcomeRule{slug: "scraping", prompt: scrapingPrompt, client: func(context.Context, *OutcomeContext, NextFunc) error { return nil }}
+			order := dispatchOrder([]outcomeRule{handled}, blocked.Result)
+			if want := []string{"legacy_outcome", "secret_exposure", "scraping"}; !slices.Equal(order, want) {
+				t.Fatalf("dispatch order = %v, want %v", order, want)
+			}
+		})
+	}
+}
 func TestAClientHandlerThatReturnsNilWithoutNextKeepsTheBlock(t *testing.T) {
 	_, url := newOutcomeRuntime(t, always(triggeredReply("scraping")))
 	audited := 0
@@ -358,7 +425,15 @@ func TestAResponseWithoutOutcomesWasNotEvaluated(t *testing.T) {
 	}
 }
 
-func TestAVersion1DeploymentIsConfirmedWithoutTheOutcomesAndRemembered(t *testing.T) {
+func paths(requests []outcomeRequest) []string {
+	seen := make([]string, len(requests))
+	for i, request := range requests {
+		seen[i] = request.path
+	}
+	return seen
+}
+
+func TestAnOutcomesCallNeverFallsBackToVersion1(t *testing.T) {
 	runtime, url := newOutcomeRuntime(t, func(path string, _ map[string]any) (int, any) {
 		if path == classifyPath {
 			return http.StatusNotFound, map[string]any{"detail": "Not Found"}
@@ -368,68 +443,88 @@ func TestAVersion1DeploymentIsConfirmedWithoutTheOutcomesAndRemembered(t *testin
 	fw := newOutcomeFirewall(t, url, Options{})
 	outcomes := WithOutcomes([]ProtectRule[string]{{Slug: "scraping", Prompt: scrapingPrompt}})
 
-	_, err := fw.Classify(context.Background(), "event", outcomes)
-	var unevaluated *OutcomesCompatibilityError
-	var apiErr *APIError
-	if !errors.As(err, &unevaluated) || !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
-		t.Fatalf("Classify error = %v, want an OutcomesCompatibilityError wrapping the 404", err)
+	for range 2 {
+		_, err := fw.Classify(context.Background(), "event", outcomes)
+		var unevaluated *OutcomesCompatibilityError
+		var apiErr *APIError
+		if !errors.As(err, &unevaluated) || !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound ||
+			unevaluated.Reason != "version 2 of the classify API answered HTTP 404" {
+			t.Fatalf("Classify error = %v, want an OutcomesCompatibilityError wrapping the 404", err)
+		}
 	}
+	if _, err := fw.Classify(context.Background(), "event"); err != nil {
+		t.Fatal(err)
+	}
+	var unevaluated *OutcomesCompatibilityError
 	if _, err := fw.Classify(context.Background(), "event", outcomes); !errors.As(err, &unevaluated) {
-		t.Fatalf("second Classify error = %v, want an OutcomesCompatibilityError", err)
+		t.Fatalf("Classify after the fallback = %v, want an OutcomesCompatibilityError", err)
+	}
+
+	want := []string{classifyPath, classifyPath, classifyPath, legacyPath, classifyPath}
+	if got := paths(runtime.seen()); !slices.Equal(got, want) {
+		t.Fatalf("paths = %v, want %v", got, want)
+	}
+}
+func TestAnOutcomesCallStillTriesVersion2AfterAFallback(t *testing.T) {
+	var unserved atomic.Bool
+	unserved.Store(true)
+	runtime, url := newOutcomeRuntime(t, func(path string, _ map[string]any) (int, any) {
+		switch {
+		case path == legacyPath:
+			return http.StatusOK, map[string]any{"prediction": "BENIGN", "score": 0.1, "threshold": 0.5}
+		case unserved.Swap(false):
+			return http.StatusForbidden, map[string]any{"detail": "Forbidden"}
+		}
+		return http.StatusOK, allowedReply()
+	})
+	fw := newOutcomeFirewall(t, url, Options{})
+
+	if _, err := fw.Classify(context.Background(), "event"); err != nil {
+		t.Fatal(err)
+	}
+	result, err := fw.Classify(context.Background(), "event",
+		WithOutcomes([]ProtectRule[string]{{Slug: "scraping", Prompt: scrapingPrompt}}))
+	if err != nil || result.Action != ActionAllow {
+		t.Fatalf("Classify with outcomes = %+v, %v, want version 2's verdict", result, err)
 	}
 	if _, err := fw.Classify(context.Background(), "event"); err != nil {
 		t.Fatal(err)
 	}
 
-	requests := runtime.seen()
-	paths := make([]string, len(requests))
-	for i, request := range requests {
-		paths[i] = request.path
-	}
-	if want := []string{classifyPath, legacyPath, legacyPath}; !slices.Equal(paths, want) {
-		t.Fatalf("paths = %v, want %v", paths, want)
-	}
-	if strings.Contains(requests[1].body, "outcomes") {
-		t.Fatalf("the version 1 probe carried the outcomes: %s", requests[1].body)
+	want := []string{classifyPath, legacyPath, classifyPath, legacyPath}
+	if got := paths(runtime.seen()); !slices.Equal(got, want) {
+		t.Fatalf("paths = %v, want %v", got, want)
 	}
 }
-
-func TestAVersion1ProbeThatFailsIsNotRemembered(t *testing.T) {
-	runtime, url := newOutcomeRuntime(t, func(path string, _ map[string]any) (int, any) {
-		if path == classifyPath {
-			return http.StatusNotFound, map[string]any{"detail": "Not Found"}
-		}
-		return http.StatusUnauthorized, map[string]any{"detail": "unauthorized"}
-	})
-	fw := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{{Slug: "scraping", Prompt: scrapingPrompt}}})
-
-	for range 2 {
-		_, err := fw.Classify(context.Background(), "event")
-		var apiErr *APIError
-		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnauthorized {
-			t.Fatalf("Classify error = %v, want the version 1 401", err)
-		}
-	}
-	if got := len(runtime.seen()); got != 4 {
-		t.Fatalf("requests = %d, want version 2 then version 1, twice", got)
-	}
-}
-
 func TestARefusalOfTheOutcomesWasNotEvaluated(t *testing.T) {
-	_, url := newOutcomeRuntime(t, func(string, map[string]any) (int, any) {
-		return http.StatusUnprocessableEntity, map[string]any{"detail": "outcome prompt contains a line break"}
-	})
-	fw := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{{Slug: "scraping", Prompt: scrapingPrompt}}})
+	for name, refusal := range map[string]struct {
+		detail  any
+		refused bool
+	}{
+		"text detail":                  {"outcome prompt contains a line break", true},
+		"validation list detail":       {[]any{map[string]any{"loc": []any{"body", "outcomes", "x"}, "msg": "too long"}}, true},
+		"list detail on another field": {[]any{map[string]any{"loc": []any{"body", "text"}, "msg": "field required"}}, false},
+		"list detail echoing outcomes": {[]any{map[string]any{
+			"loc": []any{"body", "text"}, "input": map[string]any{"outcomes": map[string]any{"scraping": "x"}},
+		}}, false},
+		"text detail on another reason": {"text is empty", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, url := newOutcomeRuntime(t, func(string, map[string]any) (int, any) {
+				return http.StatusUnprocessableEntity, map[string]any{"detail": refusal.detail}
+			})
+			fw := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{{Slug: "scraping", Prompt: scrapingPrompt}}})
 
-	_, err := fw.Classify(context.Background(), "event")
+			_, err := fw.Classify(context.Background(), "event")
 
-	var unevaluated *OutcomesCompatibilityError
-	var apiErr *APIError
-	if !errors.As(err, &unevaluated) || !errors.As(err, &apiErr) {
-		t.Fatalf("Classify error = %v, want an OutcomesCompatibilityError wrapping the 422", err)
+			var unevaluated *OutcomesCompatibilityError
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnprocessableEntity || errors.As(err, &unevaluated) != refusal.refused {
+				t.Fatalf("Classify error = %v, want the 422 with OutcomesCompatibilityError %v", err, refusal.refused)
+			}
+		})
 	}
 }
-
 func TestAVersion1PrimaryOutcomeThatIsNotTextIsDropped(t *testing.T) {
 	_, url := newOutcomeRuntime(t, func(path string, _ map[string]any) (int, any) {
 		if path == classifyPath {
@@ -634,6 +729,41 @@ func TestATypedHandlerThatStartsNextAndReturnsWaitsForIt(t *testing.T) {
 	}
 }
 
+func TestATypedHandlerThatReturnsWhileItsNextRunsCancelsTheOperation(t *testing.T) {
+	_, url := newOutcomeRuntime(t, always(triggeredReply("scraping")))
+	fw := newOutcomeFirewall(t, url, Options{})
+	var cause error
+	finished := make(chan struct{})
+
+	go func() {
+		defer close(finished)
+		got, err := Protect(context.Background(), fw, "event", func(ctx context.Context) (string, error) {
+			<-ctx.Done()
+			cause = context.Cause(ctx)
+			return "", ctx.Err()
+		}, WithOutcomes([]ProtectRule[string]{{
+			Slug: "scraping", Prompt: scrapingPrompt,
+			Handler: func(ctx context.Context, _ *OutcomeContext, next ProtectNextFunc[string]) (string, error) {
+				go func() { _, _ = next(ctx) }()
+				time.Sleep(20 * time.Millisecond)
+				return "early", nil
+			},
+		}}))
+		if err != nil || got != "early" {
+			t.Errorf("Protect = %q, %v, want the handler's value", got, err)
+		}
+	}()
+
+	select {
+	case <-finished:
+	case <-time.After(protectWait):
+		t.Fatal("Protect waited for an operation its handler's result replaced")
+	}
+	if !errors.Is(cause, errResultReplaced) {
+		t.Fatalf("operation cause = %v, want errResultReplaced", cause)
+	}
+}
+
 func TestAHandlerCannotChangeTheMetadataOfTheOutputCheck(t *testing.T) {
 	runtime, url := newOutcomeRuntime(t, func(_ string, body map[string]any) (int, any) {
 		if body["hook"] == string(HookLLMOutput) {
@@ -809,5 +939,318 @@ func TestNextStartedByAHandlerThatPanickedIsRefused(t *testing.T) {
 	var middleware *FirewallMiddlewareError
 	if err := kept(context.Background()); !errors.As(err, &middleware) {
 		t.Fatalf("next after the handler panicked = %v, want a FirewallMiddlewareError", err)
+	}
+}
+
+func TestAFailedHandlerCancelsTheOperationBeforeWaitingForItsNext(t *testing.T) {
+	denied := errors.New("denied")
+	untilCanceled := func(ctx context.Context) (string, error) {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	later := func(entered chan struct{}) ProtectRule[string] {
+		return ProtectRule[string]{Slug: "bulk_export", Prompt: exportPrompt,
+			Handler: func(ctx context.Context, _ *OutcomeContext, next ProtectNextFunc[string]) (string, error) {
+				close(entered)
+				return next(ctx)
+			}}
+	}
+	for name, fails := range map[string]func(ctx context.Context, next ProtectNextFunc[string], entered chan struct{}) (string, error){
+		"returns an error": func(ctx context.Context, next ProtectNextFunc[string], entered chan struct{}) (string, error) {
+			go func() { _, _ = next(ctx) }()
+			<-entered
+			return "", denied
+		},
+		"panics": func(ctx context.Context, next ProtectNextFunc[string], entered chan struct{}) (string, error) {
+			go func() { _, _ = next(ctx) }()
+			<-entered
+			panic(denied)
+		},
+	} {
+		t.Run("a typed handler that "+name, func(t *testing.T) {
+			_, url := newOutcomeRuntime(t, always(triggeredReply("scraping", "bulk_export")))
+			fw := newOutcomeFirewall(t, url, Options{})
+			entered := make(chan struct{})
+			returned := make(chan any, 1)
+
+			go func() {
+				defer func() {
+					if recovered := recover(); recovered != nil {
+						returned <- recovered
+					}
+				}()
+				_, err := Protect(context.Background(), fw, "event", untilCanceled, WithOutcomes([]ProtectRule[string]{
+					{Slug: "scraping", Prompt: scrapingPrompt,
+						Handler: func(ctx context.Context, _ *OutcomeContext, next ProtectNextFunc[string]) (string, error) {
+							return fails(ctx, next, entered)
+						}},
+					later(entered),
+				}))
+				returned <- err
+			}()
+
+			select {
+			case got := <-returned:
+				if got != denied {
+					t.Fatalf("Protect ended with %v, want the handler's %v", got, denied)
+				}
+			case <-time.After(protectWait):
+				t.Fatal("Protect hung waiting for a next whose operation was never canceled")
+			}
+		})
+	}
+	t.Run("a client handler that returns an error", func(t *testing.T) {
+		_, url := newOutcomeRuntime(t, always(triggeredReply("scraping", "bulk_export")))
+		entered := make(chan struct{})
+		fw := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{{
+			Slug: "scraping", Prompt: scrapingPrompt,
+			Handler: func(ctx context.Context, _ *OutcomeContext, next NextFunc) error {
+				go func() { _ = next(ctx) }()
+				<-entered
+				return denied
+			},
+		}}})
+		returned := make(chan error, 1)
+
+		go func() {
+			_, err := Protect(context.Background(), fw, "event", untilCanceled, WithOutcomes([]ProtectRule[string]{later(entered)}))
+			returned <- err
+		}()
+
+		select {
+		case err := <-returned:
+			if err != denied {
+				t.Fatalf("Protect error = %v, want the handler's %v", err, denied)
+			}
+		case <-time.After(protectWait):
+			t.Fatal("Protect hung waiting for a next whose operation was never canceled")
+		}
+	})
+}
+
+func TestAPanicInANextStartedOnAnotherGoroutineReachesTheCaller(t *testing.T) {
+	for name, rules := range map[string]func(next chan<- error) (Options, []ProtectRule[string]){
+		"typed": func(nextErr chan<- error) (Options, []ProtectRule[string]) {
+			return Options{}, []ProtectRule[string]{{Slug: "scraping", Prompt: scrapingPrompt,
+				Handler: func(ctx context.Context, _ *OutcomeContext, next ProtectNextFunc[string]) (string, error) {
+					done := make(chan error, 1)
+					go func() {
+						_, err := next(ctx)
+						done <- err
+					}()
+					err := <-done
+					nextErr <- err
+					return "", err
+				}}}
+		},
+		"client": func(nextErr chan<- error) (Options, []ProtectRule[string]) {
+			return Options{Outcomes: []OutcomeRule{{Slug: "scraping", Prompt: scrapingPrompt,
+				Handler: func(ctx context.Context, _ *OutcomeContext, next NextFunc) error {
+					done := make(chan error, 1)
+					go func() { done <- next(ctx) }()
+					err := <-done
+					nextErr <- err
+					return err
+				}}}}, nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, url := newOutcomeRuntime(t, always(triggeredReply("scraping", "bulk_export")))
+			nextErr := make(chan error, 1)
+			opts, call := rules(nextErr)
+			fw := newOutcomeFirewall(t, url, opts)
+			call = append(call, ProtectRule[string]{Slug: "bulk_export", Prompt: exportPrompt,
+				Handler: func(context.Context, *OutcomeContext, ProtectNextFunc[string]) (string, error) {
+					panic("later handler bug")
+				}})
+			returned := make(chan any, 1)
+
+			go func() {
+				defer func() { returned <- recover() }()
+				_, _ = Protect(context.Background(), fw, "event", answer, WithOutcomes(call))
+			}()
+
+			select {
+			case recovered := <-returned:
+				if recovered != "later handler bug" {
+					t.Fatalf("recovered %v, want the later handler's panic", recovered)
+				}
+			case <-time.After(protectWait):
+				t.Fatal("Protect never returned")
+			}
+			if err := <-nextErr; err == nil {
+				t.Fatal("next reported success for a handler that panicked")
+			}
+		})
+	}
+}
+
+func TestAHandlerThatExitsInsideANextOnAnotherGoroutineDoesNotPass(t *testing.T) {
+	_, url := newOutcomeRuntime(t, always(triggeredReply("scraping", "bulk_export")))
+	entered := make(chan struct{})
+	fw := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{
+		{Slug: "scraping", Prompt: scrapingPrompt, Handler: func(ctx context.Context, _ *OutcomeContext, next NextFunc) error {
+			go func() { _ = next(ctx) }()
+			<-entered
+			return nil
+		}},
+		{Slug: "bulk_export", Prompt: exportPrompt, Handler: func(context.Context, *OutcomeContext, NextFunc) error {
+			close(entered)
+			runtime.Goexit()
+			return nil
+		}},
+	}})
+
+	if _, err := Protect(context.Background(), fw, "event", answer); err == nil {
+		t.Fatal("Protect passed a blocked event whose later handler exited its goroutine")
+	}
+}
+
+func TestACallRuleWithoutAPromptCannotReplaceACustomOutcome(t *testing.T) {
+	runtime, url := newOutcomeRuntime(t, always(allowedReply()))
+	handle := func(ctx context.Context, _ *OutcomeContext, next ProtectNextFunc[string]) (string, error) {
+		return next(ctx)
+	}
+	fw := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{
+		{Slug: "scraping", Prompt: scrapingPrompt},
+		{Slug: "secret_exposure", Handler: func(ctx context.Context, _ *OutcomeContext, next NextFunc) error { return next(ctx) }},
+	}})
+
+	_, err := Protect(context.Background(), fw, "event", answer, WithOutcomes([]ProtectRule[string]{{Slug: "scraping", Handler: handle}}))
+	if err == nil || err.Error() != `firewall: custom outcome "scraping" needs a prompt; an earlier layer declares it with one` {
+		t.Fatalf("Protect error = %v, want the missing prompt refused", err)
+	}
+	if len(runtime.seen()) != 0 {
+		t.Fatal("a refused rule set was sent")
+	}
+
+	_, err = Protect(context.Background(), fw, "event", answer, WithOutcomes([]ProtectRule[string]{
+		{Slug: "secret_exposure", Prompt: exportPrompt, Handler: handle},
+		{Slug: "scraping", Prompt: "Scraping, restated.", Handler: handle},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `"outcomes":{"scraping":"Scraping, restated.","secret_exposure":"` + exportPrompt + `"}`
+	if body := runtime.seen()[0].body; !strings.Contains(body, want) {
+		t.Fatalf("request = %s, want %s", body, want)
+	}
+}
+
+func TestADeclaredOutcomeWithoutAHandlerBlocksBeforeAnyHandler(t *testing.T) {
+	verdict := triggeredReply("secret_exposure", "refund_fraud")
+	refund := OutcomeRule{Slug: "refund_fraud", Prompt: "Fabricated non-delivery claims."}
+	for name, rules := range map[string]func(ran *atomic.Int32) (Options, []ProtectRule[string]){
+		"typed": func(ran *atomic.Int32) (Options, []ProtectRule[string]) {
+			return Options{Outcomes: []OutcomeRule{refund}}, []ProtectRule[string]{{Slug: "secret_exposure",
+				Handler: func(ctx context.Context, _ *OutcomeContext, next ProtectNextFunc[string]) (string, error) {
+					ran.Add(1)
+					if _, err := next(ctx); err != nil {
+						return "fallback", nil
+					}
+					return "answer", nil
+				}}}
+		},
+		"client": func(ran *atomic.Int32) (Options, []ProtectRule[string]) {
+			return Options{Outcomes: []OutcomeRule{refund, {Slug: "secret_exposure",
+				Handler: func(ctx context.Context, _ *OutcomeContext, next NextFunc) error {
+					ran.Add(1)
+					_ = next(ctx)
+					return nil
+				}}}}, nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, url := newOutcomeRuntime(t, always(verdict))
+			var ran atomic.Int32
+			opts, call := rules(&ran)
+			fw := newOutcomeFirewall(t, url, opts)
+
+			got, err := Protect(context.Background(), fw, "event", answer, WithOutcomes(call))
+
+			var blocked *FirewallBlockedError
+			if !errors.As(err, &blocked) || got != "" || ran.Load() != 0 {
+				t.Fatalf("Protect = %q, %v after %d handler runs, want the block before any handler", got, err, ran.Load())
+			}
+		})
+	}
+}
+
+func TestASlugRepeatedInOneListIsRefused(t *testing.T) {
+	twice := []OutcomeRule{{Slug: "scraping", Prompt: scrapingPrompt}, {Slug: "scraping", Prompt: exportPrompt}}
+	if _, err := New(Options{APIKey: "sk", APIURL: "https://firewall.test", Outcomes: twice}); err == nil ||
+		err.Error() != `firewall: outcome "scraping" is declared more than once` {
+		t.Fatalf("New error = %v, want the repeated slug refused", err)
+	}
+
+	runtime, url := newOutcomeRuntime(t, always(allowedReply()))
+	fw := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{{Slug: "scraping", Prompt: scrapingPrompt}}})
+	_, err := fw.Classify(context.Background(), "event", WithOutcomes([]ProtectRule[string]{
+		{Slug: "bulk_export", Prompt: exportPrompt}, {Slug: "bulk_export", Prompt: scrapingPrompt},
+	}))
+	if err == nil || err.Error() != `firewall: outcome "bulk_export" is declared more than once` {
+		t.Fatalf("Classify error = %v, want the repeated slug refused", err)
+	}
+
+	_, err = fw.Classify(context.Background(), "event",
+		WithOutcomes([]ProtectRule[string]{{Slug: "scraping", Prompt: "Scraping, restated."}}),
+		WithOutcomes([]ProtectRule[string]{{Slug: "scraping", Prompt: "Scraping, restated again."}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := runtime.seen()[0].body; !strings.Contains(body, `"outcomes":{"scraping":"Scraping, restated again."}`) {
+		t.Fatalf("request = %s, want the last layer's prompt", body)
+	}
+	handle := func(ctx context.Context, _ *OutcomeContext, next ProtectNextFunc[string]) (string, error) {
+		return next(ctx)
+	}
+	_, err = fw.Classify(context.Background(), "event",
+		WithOutcomes([]ProtectRule[string]{{Slug: "bulk_export", Prompt: exportPrompt}}),
+		WithOutcomes([]ProtectRule[string]{{Slug: "bulk_export", Handler: handle}}))
+	if err == nil || !strings.Contains(err.Error(), "needs a prompt; an earlier layer declares it with one") {
+		t.Fatalf("Classify error = %v, want a later layer without a prompt refused", err)
+	}
+}
+
+func TestACanceledCallerStillGetsTheOperationsOwnResult(t *testing.T) {
+	domain := errors.New("domain failure")
+	classified := make(chan struct{}, 1)
+	_, url := newOutcomeRuntime(t, always(allowedReply()))
+	fw := newOutcomeFirewall(t, url, Options{OnClassify: func(ClassifyEvent) { classified <- struct{}{} }})
+
+	for i := range 200 {
+		want, wantErr := "done", error(nil)
+		if i%2 == 1 {
+			want, wantErr = "", domain
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		got, err := Protect(ctx, fw, "event", func(context.Context) (string, error) {
+			<-classified
+			cancel()
+			return want, wantErr
+		})
+		cancel()
+		if got != want || err != wantErr {
+			t.Fatalf("iteration %d: Protect = %q, %v, want %q, %v", i, got, err, want, wantErr)
+		}
+	}
+}
+
+func TestAVersion1BodyToAnOutcomesCallWithAReviewLevelWasNotEvaluated(t *testing.T) {
+	for name, reply := range map[string]any{
+		"version 1 body":          map[string]any{"prediction": "BENIGN", "score": 0.1, "threshold": 0.5},
+		"result without outcomes": map[string]any{"results": []any{map[string]any{"action": "allow"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, url := newOutcomeRuntime(t, always(reply))
+			fw := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{{Slug: "scraping", Prompt: scrapingPrompt}}})
+
+			_, err := fw.Classify(context.Background(), "event", WithReview(ReviewDeep))
+
+			var unevaluated *OutcomesCompatibilityError
+			if !errors.As(err, &unevaluated) {
+				t.Fatalf("Classify error = %v, want an OutcomesCompatibilityError", err)
+			}
+		})
 	}
 }

@@ -207,7 +207,9 @@ Block mode the input check and the output check both wait their turn in that
 order, and a canceled context stops `Protect` waiting for its turn. `Protect`
 copies request metadata and the governance resource before it returns, so the
 caller can reuse them. The SDK does not log: a dropped or failed background
-classification is silent, and a completed one reaches `OnClassify`. Call
+classification is silent, except that `Flush` returns
+`OutcomesCompatibilityError` when its custom outcomes were not evaluated, and
+a completed one reaches `OnClassify`. Call
 `fw.Flush(ctx)` to wait for every check `Protect` submitted on the client,
 foreground or background, for example before a serverless handler returns.
 Direct `Classify` and `ClassifyBatch` calls are not tracked, and `Flush` does
@@ -376,24 +378,31 @@ handlers decide, so a handler can only discard a result, not prevent its side
 effects. Check a tool's arguments with `Classify` before running a tool that
 writes.
 
-- A rule has a `Slug` matching `^[a-z][a-z0-9_]{0,63}$` that is not a reserved
-  name, and a non-blank, valid UTF-8 `Prompt`. A built-in security outcome
-  such as `secret_exposure` takes `Hooks` and `Handler` and no `Prompt`.
+- A rule has a `Slug` matching `^[a-z][a-z0-9_]{0,63}$`. A rule with a
+  non-blank, valid UTF-8 `Prompt` declares a custom outcome. A rule without a
+  `Prompt` handles the built-in outcome of that name and needs a `Handler`.
+  Built-in names, such as `secret_exposure`, come from the model the
+  deployment serves, so the deployment decides which custom slugs clash with
+  them and refuses those with a 422.
 - Rules are set on the client with `Options.Outcomes` and on one call with
-  `WithOutcomes`. A call rule is added after the client's, and one that
-  repeats a slug replaces the earlier rule in place. A rule that names `Hooks`
-  applies, and is sent, only on calls with one of those hooks. Leave `Hooks`
-  nil to apply a rule to every call; an empty list and the `unknown` hook are
-  refused.
+  `WithOutcomes`. A slug can appear once in each list. A call rule is added
+  after the client's, and one that repeats a slug replaces the earlier rule in
+  place, but a rule without a prompt cannot replace one with a prompt. A rule
+  that names `Hooks` applies, and is sent, only on calls with one of those
+  hooks. Leave `Hooks` nil to apply a rule to every call; an empty list and the
+  `unknown` hook are refused.
 - Only the flat `{slug: prompt}` object is sent, in declaration order.
   `BlockResult.Outcomes.Slugs()` lists what triggered and `Has(slug)` tests
   for one.
 
 ### Handlers
 
-In Block mode, `Protect` runs each triggered outcome's handler: built-in
-security outcomes first, then custom outcomes in the order you declared them,
-whatever order the verdict lists them in. A rule without a handler blocks.
+In Block mode, an outcome without a handler, declared or not, blocks the call
+before any handler runs: a custom outcome declared with only a prompt, a
+built-in outcome without a rule, or a tenant default. Otherwise `Protect` runs
+each triggered outcome's handler: rules without a prompt first, then custom
+outcomes, each in the order you declared them, whatever order the verdict
+lists them in.
 
 - An `OutcomeHandler` on the client returns `next(ctx)` to continue to the
   next triggered outcome and finally the operation. Returning `nil` without
@@ -410,7 +419,11 @@ whatever order the verdict lists them in. A rule without a handler blocks.
   the verdict is in, or the block when the verdict blocks, and no handler
   runs. Once the verdict has arrived, a failure reaches the handlers through
   `next`, so a handler can recover from it.
-- A handler's panic is raised again on the goroutine that called `Protect`.
+- A handler that returns an error or panics cancels the operation before
+  `Protect` waits for a `next` it left running on another goroutine.
+- A handler's panic is raised again on the goroutine that called `Protect`,
+  also when the handler ran inside a `next` called on another goroutine; that
+  `next` returns an error.
 
 Handlers do not run in Shadow or Warn mode, and `Classify` never runs them. A
 governance block, or a model block that names no outcome, ends the call before
@@ -418,13 +431,15 @@ any handler runs.
 
 ### Deployments that do not evaluate custom outcomes
 
-When a call sends custom outcomes and the deployment answers without
-evaluating them, or refuses them as invalid with a 422, the call returns
+When a call sends custom outcomes and version 2 of the classify API answers
+403, 404 or 405, or the deployment answers without evaluating them, or
+refuses them with a 422 (a `detail` text that mentions outcomes, or a
+validation error whose `loc` names `outcomes`), the call returns
 `*firewall.OutcomesCompatibilityError` instead of treating the answer as a
-pass. A deployment that serves only version 1 of the classify API is
-confirmed with a request without the outcomes and is never sent them. For a
-background check in Shadow or Warn mode, `Flush` returns the error to every
-caller waiting at that moment.
+pass. Its `Err` holds the API error. A call with outcomes never falls back to
+version 1, and it tries version 2 again even after a call without outcomes
+fell back. For a background check in Shadow or Warn mode, `Flush` returns the
+error to every caller waiting at that moment.
 
 ## Decisions
 
@@ -683,7 +698,7 @@ next event for that conversation.
 - `*firewall.FirewallBlockedError`: returned by `Classify` when the effective mode is block and the result's `Action` is anything other than `allow`. Also returns the `BlockResult`. Carries `PromptText`, `Hook`, `ToolName`, and `Result`.
 - `*firewall.BatchFirewallBlockedError`: returned by `ClassifyBatch` in that same case for one or more inputs, along with the result slice. Carries each blocked item's index, text, hook, tool name, and result.
 - `*firewall.ReviewCompatibilityError`: returned when an explicit `review` selection is missing from the top-level response, is not a string, or does not equal the requested `standard` or `deep` string. Carries `Requested` and `Acknowledged`. That error does not schedule another attempt.
-- `*firewall.OutcomesCompatibilityError`: returned when custom outcomes were sent and the deployment did not evaluate them. Carries `Reason`, and `Err` with the API error behind a refusal or a version 1 fallback, which `errors.As` reaches.
+- `*firewall.OutcomesCompatibilityError`: returned when custom outcomes were sent and the deployment did not evaluate them. Carries `Reason`, and `Err` with the API error behind a refusal or behind version 2's 403, 404 or 405, which `errors.As` reaches.
 - `*firewall.FirewallMiddlewareError`: returned when an outcome handler calls `next` twice or after it returned, or when a `WithOutcomes[T]` rule meets a `Protect` call of another result type.
 
 `PromptBlockedError` and `BatchPromptBlockedError` remain deprecated aliases of
@@ -789,7 +804,8 @@ stays `github.com/Silmaril-Security/sdk-go`.
 | wire `predictions` | wire `results` |
 
 Against a runtime without `/v2/classify` the SDK falls back to `/classify` and
-returns the same decisions with empty `Confidence` and `Severity`. SDK 0.x
+returns the same decisions with empty `Confidence` and `Severity`. A call with
+custom outcomes does not fall back. SDK 0.x
 keeps working against `/classify`, which is frozen.
 
 Parallel classification is unchanged by 1.0. `Protect`, `ProtectWithOutput`,

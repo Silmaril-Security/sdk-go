@@ -12,6 +12,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -68,51 +69,47 @@ func (f *Firewall) decide(
 	review *ReviewLevel,
 	outcomesSent bool,
 ) ([]BlockResult, error) {
-	if outcomesSent && f.legacyOnly.Load() {
-		return nil, &OutcomesCompatibilityError{Reason: "the deployment serves version 1 only"}
-	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("firewall: marshal request: %w", err)
 	}
-	version1 := body
-	if single, isSingle := payload.(singleRequestPayload); isSingle && outcomesSent {
-		single.Outcomes = nil
-		if version1, err = json.Marshal(single); err != nil {
-			return nil, fmt.Errorf("firewall: marshal request: %w", err)
-		}
-	}
-	decideAt := func(endpoint string, body []byte, outcomesSent bool) ([]BlockResult, error) {
+	decideAt := func(endpoint string) ([]BlockResult, error) {
 		resp, err := f.postDecisions(ctx, endpoint, body, batch)
 		if err != nil {
 			return nil, err
 		}
 		return blockResults(resp, inputs, requestedMode, review, outcomesSent)
 	}
-	var unserved error
-	if !f.legacyOnly.Load() {
-		results, err := decideAt(f.classifyURL, body, outcomesSent)
-		var apiErr *APIError
-		if !errors.As(err, &apiErr) {
-			return results, err
-		}
-		if outcomesSent && refusesOutcomes(apiErr) {
-			return nil, &OutcomesCompatibilityError{Reason: "the deployment refused the request", Err: apiErr}
-		}
-		if !predatesClassifyV2(apiErr.Status) {
-			return results, err
-		}
-		unserved = apiErr
+	if outcomesSent {
+		results, err := decideAt(f.classifyURL)
+		return results, unevaluatedOutcomes(err)
 	}
-	results, err := decideAt(f.legacyURL, version1, false)
+	if !f.legacyOnly.Load() {
+		results, err := decideAt(f.classifyURL)
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || !predatesClassifyV2(apiErr.Status) {
+			return results, err
+		}
+	}
+	results, err := decideAt(f.legacyURL)
 	if err != nil {
 		return nil, err
 	}
 	f.legacyOnly.Store(true)
-	if outcomesSent {
-		return nil, &OutcomesCompatibilityError{Reason: "the deployment serves version 1 only", Err: unserved}
-	}
 	return results, nil
+}
+
+func unevaluatedOutcomes(err error) error {
+	var apiErr *APIError
+	switch {
+	case !errors.As(err, &apiErr):
+		return err
+	case predatesClassifyV2(apiErr.Status):
+		return &OutcomesCompatibilityError{Reason: fmt.Sprintf("version 2 of the classify API answered HTTP %d", apiErr.Status), Err: apiErr}
+	case refusesOutcomes(apiErr):
+		return &OutcomesCompatibilityError{Reason: "the deployment refused the request", Err: apiErr}
+	}
+	return err
 }
 
 func refusesOutcomes(apiErr *APIError) bool {
@@ -120,13 +117,28 @@ func refusesOutcomes(apiErr *APIError) bool {
 		return false
 	}
 	var refusal struct {
-		Detail any `json:"detail"`
+		Detail json.RawMessage `json:"detail"`
 	}
 	if json.Unmarshal([]byte(apiErr.Body), &refusal) != nil {
 		return false
 	}
-	detail, written := refusal.Detail.(string)
-	return written && strings.Contains(strings.ToLower(detail), "outcome")
+	var reason string
+	if json.Unmarshal(refusal.Detail, &reason) == nil {
+		return strings.Contains(strings.ToLower(reason), "outcome")
+	}
+	var located []json.RawMessage
+	if json.Unmarshal(refusal.Detail, &located) != nil {
+		return false
+	}
+	for _, entry := range located {
+		var validation struct {
+			Loc []any `json:"loc"`
+		}
+		if json.Unmarshal(entry, &validation) == nil && slices.Contains(validation.Loc, any("outcomes")) {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *Firewall) postDecisions(ctx context.Context, endpoint string, body []byte, batch bool) (decisionResponse, error) {

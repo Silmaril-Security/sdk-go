@@ -28,7 +28,8 @@ type OutcomeContext struct {
 }
 
 // NextFunc continues to the next triggered outcome and finally to the
-// protected operation. It may be called once.
+// protected operation. It may be called once. When ctx ends first, the
+// operation's context is canceled and next returns once the operation does.
 type NextFunc func(ctx context.Context) error
 
 // OutcomeHandler runs when its outcome triggers in Block mode. Returning
@@ -39,21 +40,25 @@ type NextFunc func(ctx context.Context) error
 // runs.
 type OutcomeHandler func(ctx context.Context, event *OutcomeContext, next NextFunc) error
 
-// OutcomeRule declares one outcome for every call on a client. A custom
-// outcome needs a Prompt. A built-in security outcome takes Hooks and Handler
-// and no Prompt. Rules are kept in the order given.
+// OutcomeRule declares one outcome for every call on a client. A rule with a
+// Prompt declares a custom outcome. A rule without one handles the built-in
+// outcome of that name, which the served model defines, and needs a Handler.
+// The deployment refuses a custom slug that clashes with a built-in one.
+// Rules are kept in the order given, and a slug can appear once.
 type OutcomeRule struct {
 	Slug   string
 	Prompt string
-	// Hooks limits the rule to calls with one of these hooks. Empty applies it
-	// to every call.
+	// Hooks limits the rule to calls with one of these hooks. Nil applies it
+	// to every call; a non-nil empty list is rejected.
 	Hooks []HookLabel
 	// Handler defaults to blocking.
 	Handler OutcomeHandler
 }
 
 // ProtectNextFunc continues to the next triggered outcome and finally to the
-// protected operation, whose result it returns. It may be called once.
+// protected operation, whose result it returns. It may be called once. When
+// ctx ends first, the operation's context is canceled and next returns the
+// operation's result once it does.
 type ProtectNextFunc[T any] func(ctx context.Context) (T, error)
 
 // ProtectHandler runs when its outcome triggers in Block mode on a Protect
@@ -64,7 +69,8 @@ type ProtectNextFunc[T any] func(ctx context.Context) (T, error)
 // while the handler runs.
 type ProtectHandler[T any] func(ctx context.Context, event *OutcomeContext, next ProtectNextFunc[T]) (T, error)
 
-// ProtectRule declares one outcome for a Protect call that returns T.
+// ProtectRule declares one outcome for a Protect call that returns T, the
+// same way OutcomeRule does.
 type ProtectRule[T any] struct {
 	Slug   string
 	Prompt string
@@ -73,8 +79,10 @@ type ProtectRule[T any] struct {
 	Handler ProtectHandler[T]
 }
 
-// WithOutcomes adds outcomes to one call, after the client's. A rule that
-// repeats a client rule's slug replaces it in place. Use it with Protect[T]
+// WithOutcomes adds outcomes to one call, after the client's and any earlier
+// WithOutcomes. A slug can appear once in rules. A rule that repeats an
+// earlier rule's slug replaces it in place, unless it drops the earlier
+// rule's prompt. Use it with Protect[T]
 // and ProtectWithOutput[T] of the same T. Classify sends the prompts and runs
 // no handler.
 func WithOutcomes[T any](rules []ProtectRule[T]) ClassifyOption {
@@ -86,17 +94,13 @@ func WithOutcomes[T any](rules []ProtectRule[T]) ClassifyOption {
 		}
 	}
 	return func(c *classifyConfig) {
-		c.outcomes = append(c.outcomes, layer...)
+		c.outcomes = append(c.outcomes, layer)
 	}
 }
 
 var (
-	securityOutcomes = []string{
-		"information_disclosure", "secret_exposure", "control_abuse", "system_compromise", "service_disruption",
-	}
-	reservedOutcomes = append(slices.Clone(securityOutcomes), "benign", "clean", "abuse", "constructor")
-	outcomeSlug      = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
-	ruleHooks        = []HookLabel{HookUserInput, HookSystemPrompt, HookToolCall, HookToolResponse, HookLLMOutput}
+	outcomeSlug = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+	ruleHooks   = []HookLabel{HookUserInput, HookSystemPrompt, HookToolCall, HookToolResponse, HookLLMOutput}
 )
 
 type outcomeRule struct {
@@ -105,6 +109,10 @@ type outcomeRule struct {
 	hooks  []HookLabel
 	client OutcomeHandler
 	typed  any
+}
+
+func (r outcomeRule) handled() bool {
+	return r.client != nil || r.typed != nil
 }
 
 func matchResultType[T any](layers ...[]outcomeRule) error {
@@ -131,11 +139,17 @@ func clientRules(declared []OutcomeRule) []outcomeRule {
 func mergeRules(layers ...[]outcomeRule) ([]outcomeRule, error) {
 	var merged []outcomeRule
 	for _, layer := range layers {
-		for _, rule := range layer {
+		for i, rule := range layer {
 			if err := validateRule(rule); err != nil {
 				return nil, err
 			}
+			if slices.ContainsFunc(layer[:i], func(earlier outcomeRule) bool { return earlier.slug == rule.slug }) {
+				return nil, fmt.Errorf("firewall: outcome %q is declared more than once", rule.slug)
+			}
 			if at := slices.IndexFunc(merged, func(earlier outcomeRule) bool { return earlier.slug == rule.slug }); at >= 0 {
+				if merged[at].prompt != "" && rule.prompt == "" {
+					return nil, fmt.Errorf("firewall: custom outcome %q needs a prompt; an earlier layer declares it with one", rule.slug)
+				}
 				merged[at] = rule
 			} else {
 				merged = append(merged, rule)
@@ -147,13 +161,13 @@ func mergeRules(layers ...[]outcomeRule) ([]outcomeRule, error) {
 
 func validateRule(rule outcomeRule) error {
 	switch {
-	case slices.Contains(securityOutcomes, rule.slug):
-		if rule.prompt != "" {
-			return fmt.Errorf("firewall: built-in outcome %s takes no prompt", rule.slug)
+	case !outcomeSlug.MatchString(rule.slug):
+		return fmt.Errorf("firewall: %q is not a usable outcome slug", rule.slug)
+	case rule.prompt == "":
+		if !rule.handled() {
+			return fmt.Errorf("firewall: outcome %q needs a prompt or a handler", rule.slug)
 		}
-	case !outcomeSlug.MatchString(rule.slug) || slices.Contains(reservedOutcomes, rule.slug):
-		return fmt.Errorf("firewall: %q is not a usable custom outcome slug", rule.slug)
-	case strings.TrimSpace(rule.prompt) == "":
+	case isPythonBlank(rule.prompt):
 		return fmt.Errorf("firewall: custom outcome %s needs a non-blank prompt", rule.slug)
 	case !utf8.ValidString(rule.prompt):
 		return fmt.Errorf("firewall: custom outcome %s prompt is not valid UTF-8 text", rule.slug)
@@ -269,20 +283,17 @@ func triggeredOutcomes(result BlockResult) []string {
 func dispatchOrder(rules []outcomeRule, result BlockResult) []string {
 	triggered := triggeredOutcomes(result)
 	var order []string
-	for _, slug := range securityOutcomes {
-		if slices.Contains(triggered, slug) {
-			order = append(order, slug)
-		}
-	}
-	for _, rule := range rules {
-		if slices.Contains(triggered, rule.slug) && !slices.Contains(securityOutcomes, rule.slug) {
-			order = append(order, rule.slug)
-		}
-	}
 	for _, slug := range triggered {
-		declared := slices.ContainsFunc(rules, func(rule outcomeRule) bool { return rule.slug == slug })
-		if !declared && !slices.Contains(securityOutcomes, slug) && !slices.Contains(order, slug) {
+		handled := slices.ContainsFunc(rules, func(rule outcomeRule) bool { return rule.slug == slug && rule.handled() })
+		if !handled && !slices.Contains(order, slug) {
 			order = append(order, slug)
+		}
+	}
+	for _, custom := range []bool{false, true} {
+		for _, rule := range rules {
+			if rule.handled() && (rule.prompt != "") == custom && slices.Contains(triggered, rule.slug) {
+				order = append(order, rule.slug)
+			}
 		}
 	}
 	return order
@@ -292,6 +303,7 @@ func enforceOutcomes[T any](
 	ctx context.Context,
 	rules []outcomeRule,
 	event OutcomeContext,
+	abort context.CancelCauseFunc,
 	proceed func(context.Context) (T, error),
 ) (T, error) {
 	var zero T
@@ -312,7 +324,7 @@ func enforceOutcomes[T any](
 		return func(ctx context.Context) (T, error) {
 			outcome := triggered[index]
 			at := slices.IndexFunc(rules, func(rule outcomeRule) bool { return rule.slug == outcome })
-			if at < 0 || (rules[at].client == nil && rules[at].typed == nil) {
+			if at < 0 || !rules[at].handled() {
 				return zero, blocked
 			}
 			handled := event
@@ -326,18 +338,17 @@ func enforceOutcomes[T any](
 						"the %s rule was declared with WithOutcomes for another result type than this Protect call returns", outcome,
 					)}
 				}
-				defer next.finish()
-				return handler(ctx, &handled, next.call)
+				defer next.guard(abort)
+				value, err := handler(ctx, &handled, next.call)
+				next.settle(abort, err, true)
+				return value, err
 			}
-			var err error
-			func() {
-				defer next.end()
-				err = rules[at].client(ctx, &handled, func(ctx context.Context) error {
-					_, err := next.call(ctx)
-					return err
-				})
-			}()
-			called, value, nextErr := next.finish()
+			defer next.guard(abort)
+			err := rules[at].client(ctx, &handled, func(ctx context.Context) error {
+				_, err := next.call(ctx)
+				return err
+			})
+			called, value, nextErr := next.settle(abort, err, false)
 			switch {
 			case err != nil:
 				return zero, err
@@ -360,13 +371,14 @@ type continuation[T any] struct {
 	done     chan struct{}
 	value    T
 	err      error
+	panicked any
 }
 
 func once[T any](outcome string, proceed ProtectNextFunc[T]) *continuation[T] {
 	return &continuation[T]{outcome: outcome, proceed: proceed, done: make(chan struct{})}
 }
 
-func (c *continuation[T]) call(ctx context.Context) (T, error) {
+func (c *continuation[T]) call(ctx context.Context) (value T, err error) {
 	var zero T
 	c.mu.Lock()
 	switch {
@@ -378,11 +390,17 @@ func (c *continuation[T]) call(ctx context.Context) (T, error) {
 		return zero, &FirewallMiddlewareError{Reason: fmt.Sprintf("the %s handler called next after it returned", c.outcome)}
 	}
 	c.called = true
+	c.err = errHandlerExited
 	c.mu.Unlock()
 	defer close(c.done)
-	value, err := c.proceed(ctx)
-	c.value, c.err = value, err
-	return value, err
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			c.panicked = recovered
+			value, err = zero, errHandlerPanicked
+		}
+	}()
+	c.value, c.err = c.proceed(ctx)
+	return c.value, c.err
 }
 
 func (c *continuation[T]) end() bool {
@@ -392,12 +410,31 @@ func (c *continuation[T]) end() bool {
 	return c.called
 }
 
-func (c *continuation[T]) finish() (bool, T, error) {
-	called := c.end()
-	if !called {
+func (c *continuation[T]) settle(abort context.CancelCauseFunc, failure error, replacing bool) (bool, T, error) {
+	if failure != nil {
+		abort(failure)
+	}
+	if !c.end() {
 		var zero T
 		return false, zero, nil
 	}
-	<-c.done
+	select {
+	case <-c.done:
+	default:
+		if replacing {
+			abort(errResultReplaced)
+		}
+		<-c.done
+	}
+	if c.panicked != nil {
+		panic(c.panicked)
+	}
 	return true, c.value, c.err
+}
+
+func (c *continuation[T]) guard(abort context.CancelCauseFunc) {
+	if recovered := recover(); recovered != nil {
+		c.settle(abort, errHandlerPanicked, false)
+		panic(recovered)
+	}
 }

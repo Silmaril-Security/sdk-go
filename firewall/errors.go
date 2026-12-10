@@ -92,11 +92,14 @@ func (e *ReviewCompatibilityError) Error() string {
 
 // OutcomesCompatibilityError is returned when a call sent custom outcomes and
 // the deployment did not evaluate them: the response carries no outcomes
-// field, the call fell back to the version 1 endpoint, or the deployment
-// refused the outcomes as invalid. It is never a pass.
+// field, version 2 of the classify API answered 403, 404 or 405, or the
+// deployment refused the outcomes as invalid, such as a custom slug that clashes with a
+// built-in outcome. It is never a pass, and such a call never falls back to
+// version 1.
 type OutcomesCompatibilityError struct {
 	Reason string
-	// Err is the API error behind a refusal, when there is one.
+	// Err is the API error behind a refusal or behind version 2's 403, 404 or
+	// 405, when there is one.
 	Err error
 }
 

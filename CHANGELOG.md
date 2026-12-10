@@ -6,19 +6,25 @@
   `Options.Outcomes` on the client or `WithOutcomes` on a call, are sent as a
   flat `{slug: prompt}` object in declaration order, and every triggered
   outcome is returned in `BlockResult.Outcomes`.
-- Add outcome handlers. In Block mode `Protect` runs each triggered outcome's
-  handler, built-in outcomes first and then custom outcomes as declared. A
-  client handler continues with `next` or keeps the block; a `ProtectHandler[T]`
-  can also return a value that replaces the operation's result.
+- Add outcome handlers. In Block mode an outcome without a handler, declared
+  or not, blocks before any handler runs. Otherwise `Protect` runs each triggered
+  outcome's handler, rules without a prompt (built-in outcomes) first and then
+  custom outcomes, each as declared. A client handler continues with `next` or keeps
+  the block; a `ProtectHandler[T]` can also return a value that replaces the
+  operation's result. A handler that fails cancels the operation before
+  `Protect` waits for a `next` it left running.
 - An operation that fails before the verdict returns its error, or the block
   when the verdict blocks, without running handlers; after the verdict a
   failure reaches the handlers through `next`. A handler's panic is raised
-  again on the caller's goroutine, and an operation's panic no longer leaves a
-  goroutine behind.
+  again on the caller's goroutine, also from a `next` called on another
+  goroutine, and an operation's panic no longer leaves a goroutine behind.
 - Add `OutcomesCompatibilityError`, returned when custom outcomes were sent and
-  the deployment did not evaluate them, and `FirewallMiddlewareError`. A
-  version 1 deployment is never sent the outcomes. `Flush` can return the
+  the deployment did not evaluate them: version 2 answered 403, 404 or 405, refused
+  them with a 422, or answered without them. A call with outcomes never falls
+  back to version 1. Add `FirewallMiddlewareError`. `Flush` can return the
   compatibility error of a background check.
+- Validate only a slug's shape on the client. The deployment refuses a custom
+  slug that clashes with one of its built-in outcomes.
 - Deprecate `ClassifyBatch`. Send one `Classify` per input. It returns
   `OutcomesCompatibilityError` when an item's hook would send custom outcomes.
 - Read a version 1 `primary_outcome` that is not text as no outcome instead of

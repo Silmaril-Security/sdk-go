@@ -186,7 +186,7 @@ type classifyConfig struct {
 	requestID  string
 	governance *GovernanceContext
 	review     *ReviewLevel
-	outcomes   []outcomeRule
+	outcomes   [][]outcomeRule
 }
 
 // ClassifyOption customizes a single Classify call.
