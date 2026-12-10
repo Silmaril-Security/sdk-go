@@ -442,15 +442,16 @@ When a call sends custom outcomes and version 2 of the classify API answers
 404 or 405, or 403 with API Gateway's missing-route answer
 (`{"message": "Missing Authentication Token"}`), or the deployment answers
 without evaluating them, or refuses them with a 422 (a `detail` text that
-starts with `outcome`, `outcomes` or `custom outcomes`, or a validation error
-whose `loc` names `outcomes`), the call returns
+contains the word `outcome` or `outcomes`, or a validation error whose `loc`
+names `outcomes`), the call returns
 `*firewall.OutcomesCompatibilityError` instead of treating the answer as a
 pass. Its `Err` holds the API error. Any other 403, such as a revoked API key,
 is the usual `*firewall.APIError`. A call with outcomes never falls back to
 version 1, and it tries version 2 again even after a call without outcomes
 fell back. For a background check in Shadow or Warn mode, `Flush` returns the
 error to every `Flush` waiting when the check failed; a later `Flush` does
-not.
+not. An error from a check that failed before any `Flush` started is not
+returned by a later `Flush`.
 
 ## Decisions
 

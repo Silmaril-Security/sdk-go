@@ -57,7 +57,7 @@ func classifyEndpoints(apiURL string) (current string, legacy string, err error)
 	return endpoint(classifyPath), endpoint(legacyPath), nil
 }
 
-var outcomeRefusal = regexp.MustCompile(`^(custom )?outcomes?\b`)
+var outcomeRefusal = regexp.MustCompile(`\b(custom )?outcomes?\b`)
 
 func predatesClassifyV2(status int) bool {
 	return status == http.StatusForbidden || status == http.StatusNotFound || status == http.StatusMethodNotAllowed
