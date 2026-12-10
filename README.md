@@ -429,8 +429,10 @@ lists them in.
   also when the handler ran inside a `next` called on another goroutine; that
   `next` returns an error. When a handler panics after a `next` it started has
   also panicked, the handler's own panic is raised.
-- A handler that exits its goroutine, for example through `t.FailNow`, ends the
-  call with an error once a `next` it started has returned.
+- A handler of the input check that exits its goroutine, for example through
+  `t.FailNow`, ends the call with an error once a `next` it started has
+  returned. Handlers of `ProtectWithOutput`'s output check run on the goroutine
+  that called it, so exiting there exits that goroutine instead.
 
 Handlers do not run in Shadow or Warn mode, and `Classify` never runs them. A
 governance block, or a model block that names no outcome, ends the call before
