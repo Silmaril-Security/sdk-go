@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.0.7
+
+- Point the installation guide and package links at the first release with
+  `WithBatchNullableHooks`.
+
 ## v1.0.6
 
 - Add `WithBatchNullableHooks` so explicit labels and API-default hooks can
