@@ -12,6 +12,8 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -55,8 +57,23 @@ func classifyEndpoints(apiURL string) (current string, legacy string, err error)
 	return endpoint(classifyPath), endpoint(legacyPath), nil
 }
 
+var outcomeRefusal = regexp.MustCompile(`\b(custom )?outcomes?\b`)
+
 func predatesClassifyV2(status int) bool {
 	return status == http.StatusForbidden || status == http.StatusNotFound || status == http.StatusMethodNotAllowed
+}
+
+func missingRoute(apiErr *APIError) bool {
+	switch apiErr.Status {
+	case http.StatusNotFound, http.StatusMethodNotAllowed:
+		return true
+	case http.StatusForbidden:
+		var answer struct {
+			Message string `json:"message"`
+		}
+		return json.Unmarshal([]byte(apiErr.Body), &answer) == nil && answer.Message == "Missing Authentication Token"
+	}
+	return false
 }
 
 func (f *Firewall) decide(
@@ -66,6 +83,7 @@ func (f *Firewall) decide(
 	inputs int,
 	requestedMode FirewallMode,
 	review *ReviewLevel,
+	outcomesSent bool,
 ) ([]BlockResult, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -76,7 +94,11 @@ func (f *Firewall) decide(
 		if err != nil {
 			return nil, err
 		}
-		return blockResults(resp, inputs, requestedMode, review)
+		return blockResults(resp, inputs, requestedMode, review, outcomesSent)
+	}
+	if outcomesSent {
+		results, err := decideAt(f.classifyURL)
+		return results, unevaluatedOutcomes(err)
 	}
 	if !f.legacyOnly.Load() {
 		results, err := decideAt(f.classifyURL)
@@ -91,6 +113,48 @@ func (f *Firewall) decide(
 	}
 	f.legacyOnly.Store(true)
 	return results, nil
+}
+
+func unevaluatedOutcomes(err error) error {
+	var apiErr *APIError
+	switch {
+	case !errors.As(err, &apiErr):
+		return err
+	case missingRoute(apiErr):
+		return &OutcomesCompatibilityError{Reason: fmt.Sprintf("version 2 of the classify API answered HTTP %d", apiErr.Status), Err: apiErr}
+	case refusesOutcomes(apiErr):
+		return &OutcomesCompatibilityError{Reason: "the deployment refused the request", Err: apiErr}
+	}
+	return err
+}
+
+func refusesOutcomes(apiErr *APIError) bool {
+	if apiErr.Status != http.StatusUnprocessableEntity {
+		return false
+	}
+	var refusal struct {
+		Detail json.RawMessage `json:"detail"`
+	}
+	if json.Unmarshal([]byte(apiErr.Body), &refusal) != nil {
+		return false
+	}
+	var reason string
+	if json.Unmarshal(refusal.Detail, &reason) == nil {
+		return outcomeRefusal.MatchString(reason)
+	}
+	var located []json.RawMessage
+	if json.Unmarshal(refusal.Detail, &located) != nil {
+		return false
+	}
+	for _, entry := range located {
+		var validation struct {
+			Loc []any `json:"loc"`
+		}
+		if json.Unmarshal(entry, &validation) == nil && slices.Contains(validation.Loc, any("outcomes")) {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *Firewall) postDecisions(ctx context.Context, endpoint string, body []byte, batch bool) (decisionResponse, error) {

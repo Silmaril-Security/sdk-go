@@ -20,6 +20,7 @@ type singleRequestPayload struct {
 	ToolName string                  `json:"tool_name,omitempty"`
 	Metadata *ClassificationMetadata `json:"metadata,omitempty"`
 	Review   *ReviewLevel            `json:"review,omitempty"`
+	Outcomes wireOutcomes            `json:"outcomes,omitempty"`
 }
 
 type batchRequestPayload struct {
@@ -63,6 +64,7 @@ func (r classifyResponse) decisions(batch bool) (decisionResponse, error) {
 type decisionResponse struct {
 	Results []decision `json:"results"`
 	Review  any        `json:"review"`
+	legacy  bool
 }
 
 type decision struct {
@@ -71,9 +73,24 @@ type decision struct {
 	Confidence Confidence          `json:"confidence"`
 	Severity   Severity            `json:"severity"`
 	Outcome    HarmfulOutcome      `json:"outcome"`
+	Outcomes   reportedOutcomes    `json:"outcomes"`
 	Governance *responseGovernance `json:"governance"`
 	ModelID    string              `json:"model_id"`
 	mode       FirewallMode
+}
+
+type reportedOutcomes struct {
+	reported  bool
+	malformed bool
+	slugs     []string
+}
+
+func (o *reportedOutcomes) UnmarshalJSON(data []byte) error {
+	o.reported = true
+	if json.Unmarshal(data, &o.slugs) != nil {
+		o.slugs, o.malformed = nil, true
+	}
+	return nil
 }
 
 // responseGovernance decodes a returned governance decision and rejects
@@ -126,7 +143,7 @@ type legacyVerdict struct {
 	Prediction      string                     `json:"prediction"`
 	ModelPrediction string                     `json:"model_prediction"`
 	Mode            FirewallMode               `json:"mode"`
-	PrimaryOutcome  HarmfulOutcome             `json:"primary_outcome"`
+	PrimaryOutcome  json.RawMessage            `json:"primary_outcome"`
 	OutcomeScores   map[string]json.RawMessage `json:"outcome_scores"`
 	Governance      *responseGovernance        `json:"governance"`
 	ModelID         string                     `json:"model_id"`
@@ -137,7 +154,7 @@ func (r legacyResponse) decisions(batch bool) (decisionResponse, error) {
 	if batch {
 		verdicts = r.Predictions
 	}
-	adapted := decisionResponse{Results: make([]decision, len(verdicts)), Review: r.Review}
+	adapted := decisionResponse{Results: make([]decision, len(verdicts)), Review: r.Review, legacy: true}
 	for i, verdict := range verdicts {
 		result, err := verdict.adapted()
 		if err != nil {
@@ -166,8 +183,10 @@ func (v legacyVerdict) adapted() (decision, error) {
 	}
 	if modelLabel == legacyMalicious {
 		adapted.Source = SourceModel
-		if len(v.OutcomeScores) > 0 {
-			adapted.Outcome = v.PrimaryOutcome
+		var primary string
+		if len(v.OutcomeScores) > 0 && json.Unmarshal(v.PrimaryOutcome, &primary) == nil && primary != "" {
+			adapted.Outcome = HarmfulOutcome(primary)
+			adapted.Outcomes.slugs = []string{primary}
 		}
 	}
 	return adapted, nil
@@ -187,23 +206,34 @@ func newClassifyConfig(opts []ClassifyOption) classifyConfig {
 }
 
 func (f *Firewall) classifyConfigured(ctx context.Context, text string, cfg classifyConfig) (BlockResult, error) {
+	event, err := f.classified(ctx, text, cfg)
+	if err != nil {
+		return BlockResult{}, err
+	}
+	if event.Blocked && event.Mode == ModeBlock {
+		return event.Result, firewallBlockedErrorFromEvent(event)
+	}
+	return event.Result, nil
+}
+
+func (f *Firewall) classified(ctx context.Context, text string, cfg classifyConfig) (ClassifyEvent, error) {
 	if cfg.requestID == "" {
 		cfg.requestID = newRequestID()
 	}
 	text = sanitizeText(text)
 	mode, err := f.effectiveMode(cfg.mode, cfg.shadowMode)
 	if err != nil {
-		return BlockResult{}, err
+		return ClassifyEvent{}, err
 	}
 	cfg.mode = &mode
 	review, err := f.effectiveReview(cfg.review)
 	if err != nil {
-		return BlockResult{}, err
+		return ClassifyEvent{}, err
 	}
 	cfg.review = review
 	result, err := f.classifySingleRaw(ctx, text, cfg)
 	if err != nil {
-		return BlockResult{}, err
+		return ClassifyEvent{}, err
 	}
 	event := f.newClassifyEvent(text, cfg.hook, cfg.toolName, result)
 	if observer, queued := ctx.Value(queuedObserverKey{}).(*func()); queued {
@@ -213,10 +243,15 @@ func (f *Firewall) classifyConfigured(ctx context.Context, text string, cfg clas
 	} else {
 		f.fireClassifyEvent(event)
 	}
-	if event.Blocked && event.Mode == ModeBlock {
-		return result, firewallBlockedErrorFromEvent(event)
+	return event, nil
+}
+
+func (f *Firewall) rules(cfg classifyConfig) ([]outcomeRule, error) {
+	merged, err := mergeRules(append([][]outcomeRule{f.outcomes}, cfg.outcomes...)...)
+	if err != nil {
+		return nil, err
 	}
-	return result, nil
+	return rulesFor(merged, cfg.hook)
 }
 
 func requestGovernanceResource(context *GovernanceContext) (*GovernanceResource, error) {
@@ -259,10 +294,15 @@ func (f *Firewall) classifySingleRaw(ctx context.Context, text string, cfg class
 		return BlockResult{}, err
 	}
 	setGovernanceMetadata(metadata, cfg.governance)
+	rules, err := f.rules(cfg)
+	if err != nil {
+		return BlockResult{}, err
+	}
 	payload := singleRequestPayload{
 		Resource: resource,
 		Text:     text,
 		Metadata: metadata,
+		Outcomes: customOutcomes(rules),
 	}
 	if cfg.mode != nil {
 		payload.Mode = *cfg.mode
@@ -274,14 +314,22 @@ func (f *Firewall) classifySingleRaw(ctx context.Context, text string, cfg class
 		payload.ToolName = cfg.toolName
 	}
 	payload.Review = cfg.review
-	results, err := f.decide(ctx, payload, false, 1, payload.Mode, cfg.review)
+	results, err := f.decide(ctx, payload, false, 1, payload.Mode, cfg.review, len(payload.Outcomes) > 0)
 	if err != nil {
 		return BlockResult{}, err
 	}
 	return results[0], nil
 }
 
-func blockResults(resp decisionResponse, inputs int, requestedMode FirewallMode, review *ReviewLevel) ([]BlockResult, error) {
+func blockResults(
+	resp decisionResponse, inputs int, requestedMode FirewallMode, review *ReviewLevel, outcomesSent bool,
+) ([]BlockResult, error) {
+	if outcomesSent && resp.legacy {
+		return nil, &OutcomesCompatibilityError{Reason: "the deployment answered with a version 1 response"}
+	}
+	if outcomesSent && slices.ContainsFunc(resp.Results, func(item decision) bool { return !item.Outcomes.reported }) {
+		return nil, &OutcomesCompatibilityError{Reason: "the response has no outcomes field"}
+	}
 	if err := verifyReviewAcknowledgement(review, resp.Review); err != nil {
 		return nil, err
 	}
@@ -290,7 +338,7 @@ func blockResults(resp decisionResponse, inputs int, requestedMode FirewallMode,
 	}
 	results := make([]BlockResult, inputs)
 	for i, item := range resp.Results {
-		result, err := blockResultFromDecision(item, requestedMode)
+		result, err := blockResultFromDecision(item, requestedMode, outcomesSent)
 		if err != nil {
 			return nil, err
 		}
@@ -304,6 +352,10 @@ func blockResults(resp decisionResponse, inputs int, requestedMode FirewallMode,
 
 // ClassifyBatch classifies multiple independent texts in a single request.
 // When hooks or toolNames are provided, their length must equal len(texts).
+//
+// Deprecated: send one Classify per input. A batch cannot carry custom
+// outcomes, so it returns an OutcomesCompatibilityError when an item's hook
+// would send one of the client's.
 func (f *Firewall) ClassifyBatch(ctx context.Context, texts []string, opts ...BatchClassifyOption) ([]BlockResult, error) {
 	var cfg batchClassifyConfig
 	for _, opt := range opts {
@@ -366,6 +418,19 @@ func (f *Firewall) classifyBatchRaw(ctx context.Context, texts []string, cfg bat
 	if cfg.governance != nil && len(cfg.governance) != len(texts) {
 		return nil, fmt.Errorf("firewall: governance length %d does not match texts length %d", len(cfg.governance), len(texts))
 	}
+	for i := range texts {
+		var hook HookLabel
+		if len(cfg.hooks) > 0 && cfg.hooks[i] != nil {
+			hook = *cfg.hooks[i]
+		}
+		rules, err := rulesFor(f.outcomes, hook)
+		if err != nil {
+			return nil, err
+		}
+		if len(customOutcomes(rules)) > 0 {
+			return nil, &OutcomesCompatibilityError{Reason: "ClassifyBatch cannot send custom outcomes; send one Classify per input"}
+		}
+	}
 	payload := batchRequestPayload{
 		Texts: texts,
 	}
@@ -394,7 +459,7 @@ func (f *Firewall) classifyBatchRaw(ctx context.Context, texts []string, cfg bat
 			payload.Resources[i] = resource
 		}
 	}
-	return f.decide(ctx, payload, true, len(texts), payload.Mode, cfg.review)
+	return f.decide(ctx, payload, true, len(texts), payload.Mode, cfg.review, false)
 }
 
 func (f *Firewall) newClassifyEvent(text string, hook HookLabel, toolName string, result BlockResult) ClassifyEvent {
@@ -569,7 +634,7 @@ func batchMetadata(cfg batchClassifyConfig, length int) ([]*ClassificationMetada
 	return out, nil
 }
 
-func blockResultFromDecision(item decision, requestedMode FirewallMode) (BlockResult, error) {
+func blockResultFromDecision(item decision, requestedMode FirewallMode, outcomesSent bool) (BlockResult, error) {
 	if item.Action == "" {
 		return BlockResult{}, errors.New("firewall: response action must be a non-empty string")
 	}
@@ -590,6 +655,16 @@ func blockResultFromDecision(item decision, requestedMode FirewallMode) (BlockRe
 	if item.Action == ActionAllow {
 		action = ActionAllow
 	}
+	outcomes, err := triggered(item.Outcomes.slugs)
+	if outcomesSent && item.Outcomes.malformed {
+		err = errors.New("firewall: response outcomes must be a list of slugs or null")
+	}
+	if err != nil {
+		if outcomesSent {
+			return BlockResult{}, err
+		}
+		outcomes = ""
+	}
 	mode := item.mode
 	if requestedMode != "" {
 		// A supplied mode is the per-request override contract. Prefer it
@@ -603,6 +678,7 @@ func blockResultFromDecision(item decision, requestedMode FirewallMode) (BlockRe
 		Confidence: item.Confidence,
 		Severity:   item.Severity,
 		Outcome:    item.Outcome,
+		Outcomes:   outcomes,
 		Governance: (*GovernanceDecision)(item.Governance),
 		ModelID:    item.ModelID,
 		Mode:       mode,

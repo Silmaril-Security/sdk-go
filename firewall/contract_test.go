@@ -56,7 +56,12 @@ func contractDecisions(t *testing.T, body json.RawMessage) ([]BlockResult, *Revi
 	}
 	want := make([]BlockResult, len(wire.Results))
 	for i, item := range wire.Results {
+		outcomes, err := triggered(item.Outcomes)
+		if err != nil {
+			t.Fatal(err)
+		}
 		want[i] = BlockResult{
+			Outcomes:   outcomes,
 			Action:     Action(item.Action),
 			Source:     valueOf(item.Source),
 			Confidence: Confidence(valueOf(item.Confidence)),
@@ -93,7 +98,7 @@ func TestContractVersion2Decisions(t *testing.T) {
 			if resp.current == nil {
 				t.Fatal("version 2 body was not read as version 2")
 			}
-			got, err := blockResults(*resp.current, len(want), "", review)
+			got, err := blockResults(*resp.current, len(want), "", review, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -124,7 +129,7 @@ func TestContractAdaptsVersion1(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := blockResults(adapted, len(want), "", review)
+			got, err := blockResults(adapted, len(want), "", review, false)
 			if err != nil {
 				t.Fatal(err)
 			}

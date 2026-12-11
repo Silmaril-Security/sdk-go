@@ -89,3 +89,36 @@ func (e *ReviewCompatibilityError) Error() string {
 	}
 	return fmt.Sprintf("firewall: review acknowledgement %q does not match requested %q", e.Acknowledged, e.Requested)
 }
+
+// OutcomesCompatibilityError is returned when a call sent custom outcomes and
+// the deployment did not evaluate them: the response carries no outcomes
+// field, version 2 of the classify API answered 404 or 405, or 403 with API
+// Gateway's missing-route answer, or the deployment refused the outcomes as
+// invalid, such as a custom slug that clashes with a
+// built-in outcome. It is never a pass, and such a call never falls back to
+// version 1.
+type OutcomesCompatibilityError struct {
+	Reason string
+	// Err is the API error behind a refusal or behind version 2's 404, 405 or
+	// missing-route 403, when there is one.
+	Err error
+}
+
+func (e *OutcomesCompatibilityError) Error() string {
+	return "firewall: custom outcomes were not evaluated: " + e.Reason
+}
+
+func (e *OutcomesCompatibilityError) Unwrap() error {
+	return e.Err
+}
+
+// FirewallMiddlewareError is returned when an outcome handler misuses its
+// continuation, or when WithOutcomes is given to a Protect call of another
+// result type.
+type FirewallMiddlewareError struct {
+	Reason string
+}
+
+func (e *FirewallMiddlewareError) Error() string {
+	return "firewall: " + e.Reason
+}
