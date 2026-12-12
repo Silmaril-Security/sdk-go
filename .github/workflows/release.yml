@@ -74,6 +74,12 @@ jobs:
               output.write('should_test=' + str(selected).lower() + '\n')
           PYCODE
 
+      - name: Set up Go for release planning
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22.x"
+          cache: false
+
       - name: Decide whether to release
         id: plan
         env:
@@ -274,10 +280,11 @@ jobs:
         if: steps.plan.outputs.should_release == 'true'
         env:
           TAG: ${{ steps.plan.outputs.tag }}
+          MODULE_PATH: ${{ steps.plan.outputs.module_path }}
         run: |
           set -euo pipefail
           for attempt in {1..12}; do
-            if GOPROXY=https://proxy.golang.org go list -m "github.com/Silmaril-Security/sdk-go@${TAG}"; then
+            if GOPROXY=https://proxy.golang.org go list -m "${MODULE_PATH}@${TAG}"; then
               exit 0
             fi
             echo "Go proxy has not indexed ${TAG} yet; retrying (${attempt}/12)."
@@ -292,6 +299,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.plan.outputs.tag }}
           NOTES_FILE: ${{ steps.changelog.outputs.notes_file }}
+          PRERELEASE: ${{ steps.plan.outputs.prerelease }}
         run: |
           set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -300,5 +308,6 @@ jobs:
             gh release create "$TAG" \
               --verify-tag \
               --title "$TAG" \
-              --notes-file "$NOTES_FILE"
+              --notes-file "$NOTES_FILE" \
+              --prerelease="$PRERELEASE"
           fi
