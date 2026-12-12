@@ -160,6 +160,27 @@ func TestReleasePlanner(t *testing.T) {
 		fixture.assertPlanFailure(t, fixture.sha, "Unable to determine whether GitHub release")
 	})
 
+	t.Run("major release requires matching module path before looking up the tag", func(t *testing.T) {
+		fixture := newGitFixture(t, bashPath, gitPath, plannerPath)
+		fixture.write(t, "VERSION", "2.0.0-rc.1\n")
+		sha := fixture.commitMain(t, "choose v2 prerelease")
+		fixture.assertPlanFailure(t, sha, "requires the /v2 module path suffix")
+		fixture.write(t, "go.mod", "module example.com/sdk-go/v2\n\ngo 1.22\n")
+		sha = fixture.commitMain(t, "match v2 module")
+		outputs := fixture.plan(t, sha)
+		if outputs["module_path"] != "example.com/sdk-go/v2" || outputs["prerelease"] != "true" || outputs["tag"] != "v2.0.0-rc.1" {
+			t.Errorf("unexpected v2 prerelease plan: %v", outputs)
+		}
+	})
+
+	t.Run("create release with the planned prerelease status", func(t *testing.T) {
+		fixture := newGitFixture(t, bashPath, gitPath, plannerPath)
+		for _, prerelease := range []string{"true", "false"} {
+			fixture.runSuccessfulWorkflowStep(t, "Create GitHub release",
+				"TAG=v1.2.3", "NOTES_FILE=notes.md", "PRERELEASE="+prerelease, "EXPECTED_PRERELEASE="+prerelease)
+		}
+	})
+
 	t.Run("remote lookup failure", func(t *testing.T) {
 		fixture := newGitFixture(t, bashPath, gitPath, plannerPath)
 		missingOrigin := filepath.Join(t.TempDir(), "missing.git")
@@ -177,6 +198,12 @@ func newGitFixture(t *testing.T, bashPath, gitPath, plannerPath string) *gitFixt
 	// only the disposable filesystem remote below.
 	ghStub := `#!/bin/sh
 set -eu
+if [ "$1" = release ]; then
+  case "$2" in
+    view) exit 1 ;;
+    create) test "$*" = "release create v1.2.3 --verify-tag --title v1.2.3 --notes-file notes.md --prerelease=$EXPECTED_PRERELEASE"; exit ;;
+  esac
+fi
 test "$#" = 3
 test "$1" = api
 test "$2" = --include
@@ -209,10 +236,11 @@ esac
 	fixture.git(t, "config", "tag.gpgSign", "false")
 	fixture.git(t, "remote", "add", "origin", fixture.origin)
 
+	fixture.write(t, "go.mod", "module example.com/sdk-go\n\ngo 1.22\n")
 	fixture.write(t, "VERSION", testVersion+"\n")
 	fixture.write(t, "content.txt", "release content\n")
 	fixture.write(t, "CHANGELOG.md", "## v"+testVersion+"\n\nOriginal release notes.\n\n## v1.2.2\n\nOlder notes.\n")
-	fixture.git(t, "add", "VERSION", "content.txt", "CHANGELOG.md")
+	fixture.git(t, "add", "VERSION", "go.mod", "content.txt", "CHANGELOG.md")
 	fixture.git(t, "commit", "-m", "release commit")
 	fixture.sha = strings.TrimSpace(fixture.git(t, "rev-parse", "HEAD"))
 	fixture.git(t, "push", "--set-upstream", "origin", "main")
@@ -440,6 +468,8 @@ func assertOutputs(t *testing.T, outputs map[string]string, shouldRelease, creat
 		"create_tag":     fmt.Sprint(createTag),
 		"version":        testVersion,
 		"tag":            "v" + testVersion,
+		"prerelease":     "false",
+		"module_path":    "example.com/sdk-go",
 		"release_commit": releaseCommit,
 	}
 	if len(outputs) != len(want) {
