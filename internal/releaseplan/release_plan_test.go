@@ -78,6 +78,7 @@ func TestReleasePlanner(t *testing.T) {
 		tagBefore := fixture.git(t, "ls-remote", "--refs", "origin", ref)
 		fixture.write(t, "CHANGELOG.md", "## v"+testVersion+"\n\nEdited notes on main.\n")
 		fixture.write(t, "candidate.go", "package candidate\n\nfunc F() {}\n")
+		fixture.write(t, "go.mod", "module example.com/renamed-sdk\n\ngo 1.22\n")
 		if err := os.Mkdir(filepath.Join(fixture.work, "scripts"), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -97,6 +98,9 @@ func TestReleasePlanner(t *testing.T) {
 		}
 		outputs := fixture.plan(t, laterSHA)
 		assertOutputs(t, outputs, true, false, taggedSHA)
+		if got := outputs["module_path"]; got != "example.com/sdk-go" {
+			t.Errorf("release module path = %q, want the tagged commit module path", got)
+		}
 		fixture.assertQualification(t, laterSHA, outputs, taggedSHA)
 		if output, err := fixture.runWorkflowStep(t, "Format check"); err == nil {
 			t.Fatalf("later main's formatting fix qualified the tagged candidate:\n%s", output)
@@ -160,7 +164,7 @@ func TestReleasePlanner(t *testing.T) {
 		fixture.assertPlanFailure(t, fixture.sha, "Unable to determine whether GitHub release")
 	})
 
-	t.Run("major release requires matching module path before looking up the tag", func(t *testing.T) {
+	t.Run("major release requires matching module path", func(t *testing.T) {
 		fixture := newGitFixture(t, bashPath, gitPath, plannerPath)
 		fixture.write(t, "VERSION", "2.0.0-rc.1\n")
 		sha := fixture.commitMain(t, "choose v2 prerelease")

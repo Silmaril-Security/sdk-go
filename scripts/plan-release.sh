@@ -11,19 +11,6 @@ if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]; th
   exit 1
 fi
 
-major="${version%%.*}"
-module_path="$(GOWORK=off go list -m -f '{{.Path}}')"
-module_tail="${module_path##*/}"
-if [[ "$major" == 0 || "$major" == 1 ]]; then
-  if [[ "$module_tail" =~ ^v[0-9]+$ ]]; then
-    echo "::error::VERSION $version requires a module path without a major suffix: $module_path"
-    exit 1
-  fi
-elif [[ "$module_tail" != "v$major" ]]; then
-  echo "::error::VERSION $version requires the /v$major module path suffix: $module_path"
-  exit 1
-fi
-
 prerelease=false
 if [[ "$version" == *-* ]]; then
   prerelease=true
@@ -73,6 +60,22 @@ case "$lookup_status" in
     exit "$lookup_status"
     ;;
 esac
+
+major="${version%%.*}"
+module_snapshot="$(mktemp -d)"
+trap 'rm -f "$module_snapshot/go.mod"; rmdir "$module_snapshot"' EXIT
+git show "${release_commit}:go.mod" > "$module_snapshot/go.mod"
+module_path="$(cd "$module_snapshot" && GOWORK=off go list -m -f '{{.Path}}')"
+module_tail="${module_path##*/}"
+if [[ "$major" == 0 || "$major" == 1 ]]; then
+  if [[ "$module_tail" =~ ^v[0-9]+$ ]]; then
+    echo "::error::VERSION $version requires a module path without a major suffix: $module_path"
+    exit 1
+  fi
+elif [[ "$module_tail" != "v$major" ]]; then
+  echo "::error::VERSION $version requires the /v$major module path suffix: $module_path"
+  exit 1
+fi
 
 {
   echo "should_release=${should_release}"
