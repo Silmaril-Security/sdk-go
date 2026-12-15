@@ -30,7 +30,13 @@ def version_at(revision):
         ["git", "show", f"{revision}:{MANIFEST}"], text=True
     )
     value = manifest.strip()
-    return Version.parse(value)
+    try:
+        version = Version.parse(value)
+    except ValueError as error:
+        raise SystemExit(f"Invalid {MANIFEST} at {revision}: {value}") from error
+    if version.build is not None:
+        raise SystemExit(f"Invalid {MANIFEST} at {revision}: release versions cannot contain build metadata.")
+    return version
 
 
 def main(base, candidate):
