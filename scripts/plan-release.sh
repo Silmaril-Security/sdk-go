@@ -6,9 +6,14 @@ version="$(tr -d '[:space:]' < VERSION)"
 tag="v${version}"
 release_commit="$GITHUB_SHA"
 
-if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([a-zA-Z0-9.-]+)?$ ]]; then
+if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]; then
   echo "::error::Invalid VERSION: $version"
   exit 1
+fi
+
+prerelease=false
+if [[ "$version" == *-* ]]; then
+  prerelease=true
 fi
 
 set +e
@@ -56,10 +61,28 @@ case "$lookup_status" in
     ;;
 esac
 
+major="${version%%.*}"
+module_snapshot="$(mktemp -d)"
+trap 'rm -f "$module_snapshot/go.mod"; rmdir "$module_snapshot"' EXIT
+git show "${release_commit}:go.mod" > "$module_snapshot/go.mod"
+module_path="$(cd "$module_snapshot" && GOWORK=off go list -m -f '{{.Path}}')"
+module_tail="${module_path##*/}"
+if [[ "$major" == 0 || "$major" == 1 ]]; then
+  if [[ "$module_tail" =~ ^v[0-9]+$ ]]; then
+    echo "::error::VERSION $version requires a module path without a major suffix: $module_path"
+    exit 1
+  fi
+elif [[ "$module_tail" != "v$major" ]]; then
+  echo "::error::VERSION $version requires the /v$major module path suffix: $module_path"
+  exit 1
+fi
+
 {
   echo "should_release=${should_release}"
   echo "create_tag=${create_tag}"
   echo "version=${version}"
   echo "tag=${tag}"
+  echo "prerelease=${prerelease}"
+  echo "module_path=${module_path}"
   echo "release_commit=${release_commit}"
 } >> "$GITHUB_OUTPUT"

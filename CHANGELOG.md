@@ -41,6 +41,11 @@
 - Read a version 1 `primary_outcome` that is not text as no outcome instead of
   failing the call.
 
+## v1.0.7
+
+- Point the installation guide and package links at the first release with
+  `WithBatchNullableHooks`.
+
 ## v1.0.6
 
 - Add `WithBatchNullableHooks` so explicit labels and API-default hooks can
