@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -1810,14 +1811,18 @@ func TestAMalformedOutcomesFieldIsUnevaluatedOutcomesOnlyWhenOutcomesWereSent(t 
 func TestARefusalOfTheOutcomesNamesTheDeploymentsDetail(t *testing.T) {
 	detail := `outcome slug "scraping" prompt was refused by prompt screening`
 	_, url := newOutcomeRuntime(t, func(string, map[string]any) (int, any) {
-		return http.StatusUnprocessableEntity, map[string]any{"detail": detail + strings.Repeat(" padding", 100)}
+		return http.StatusUnprocessableEntity, map[string]any{"detail": detail + strings.Repeat(" é", 400)}
 	})
 	fw := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{{Slug: "scraping", Prompt: scrapingPrompt}}})
 
 	_, err := fw.Classify(context.Background(), "event")
 
 	var unevaluated *OutcomesCompatibilityError
-	if !errors.As(err, &unevaluated) || !strings.Contains(err.Error(), "prompt was refused by prompt screening") || len([]rune(unevaluated.Reason)) > len("the deployment refused the request: ")+300 {
-		t.Fatalf("Classify error = %v, want the refusal with the first 300 characters of its detail", err)
+	if !errors.As(err, &unevaluated) || !strings.Contains(err.Error(), "prompt was refused by prompt screening") {
+		t.Fatalf("Classify error = %v, want the refusal with its detail", err)
+	}
+	shown := strings.TrimPrefix(unevaluated.Reason, "the deployment refused the request: ")
+	if len([]rune(shown)) != 300 || !utf8.ValidString(shown) {
+		t.Fatalf("detail shown = %d characters, valid UTF-8 %v; want the first 300 characters, whole", len([]rune(shown)), utf8.ValidString(shown))
 	}
 }

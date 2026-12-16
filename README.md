@@ -468,7 +468,7 @@ not. An error from a check that failed before any `Flush` started is not
 returned by a later `Flush`. The error's message names the API error's
 status, and for a refusal also the first 300 characters of the response
 body, which carries the deployment's detail, as in the Python and TypeScript
-SDKs.
+SDKs. The whole body stays in `Err`.
 
 ## Decisions
 
