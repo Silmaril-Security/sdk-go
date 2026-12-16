@@ -454,9 +454,10 @@ any handler runs.
 When a call sends custom outcomes and version 2 of the classify API answers
 404 or 405, or 403 with API Gateway's missing-route answer
 (`{"message": "Missing Authentication Token"}`), or the deployment answers
-without evaluating them, or refuses them with a 422 (a `detail` text that
-contains the word `outcome` or `outcomes`, or a validation error whose `loc`
-names `outcomes`), the call returns
+without evaluating them, or refuses them with a 422 (a `detail` text, or a
+`message` when there is no `detail`, that contains the word `outcome` or
+`outcomes` in any case, or a validation error whose `loc` names `outcomes`),
+the call returns
 `*firewall.OutcomesCompatibilityError` instead of treating the answer as a
 pass. Its `Err` holds the API error. Any other 403, such as a revoked API key,
 is the usual `*firewall.APIError`. A call with outcomes never falls back to

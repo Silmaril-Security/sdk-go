@@ -539,6 +539,7 @@ func TestARefusalOfTheOutcomesWasNotEvaluated(t *testing.T) {
 			"loc": []any{"body", "text"}, "input": map[string]any{"outcomes": map[string]any{"scraping": "x"}},
 		}}, false},
 		"text detail on another reason": {"text is empty", false},
+		"capitalized":                   {"Outcomes exceed 16 rules", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, url := newOutcomeRuntime(t, func(string, map[string]any) (int, any) {
@@ -1824,5 +1825,18 @@ func TestARefusalOfTheOutcomesNamesTheDeploymentsDetail(t *testing.T) {
 	shown := strings.TrimPrefix(unevaluated.Reason, "the deployment refused the request: ")
 	if len([]rune(shown)) != 300 || !utf8.ValidString(shown) {
 		t.Fatalf("detail shown = %d characters, valid UTF-8 %v; want the first 300 characters, whole", len([]rune(shown)), utf8.ValidString(shown))
+	}
+}
+
+func TestA422WhoseMessageNamesOutcomesIsARefusalOfTheOutcomes(t *testing.T) {
+	_, url := newOutcomeRuntime(t, func(string, map[string]any) (int, any) {
+		return http.StatusUnprocessableEntity, map[string]any{"message": "Custom outcomes are not accepted here"}
+	})
+	fw := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{{Slug: "scraping", Prompt: scrapingPrompt}}})
+
+	_, err := fw.Classify(context.Background(), "event")
+
+	if !errors.As(err, new(*OutcomesCompatibilityError)) {
+		t.Fatalf("Classify error = %v, want an OutcomesCompatibilityError", err)
 	}
 }

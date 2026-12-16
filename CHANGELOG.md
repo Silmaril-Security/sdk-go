@@ -21,8 +21,9 @@
 - Add `OutcomesCompatibilityError`, returned when custom outcomes were sent and
   the deployment did not evaluate them: version 2 answered 404 or 405, or 403
   with API Gateway's missing-route answer, refused them with a 422 whose
-  `detail` contains the word `outcome` or `outcomes` or whose `loc` names
-  `outcomes`, or answered without them. Any other 403 stays an
+  `detail`, or `message` when there is no `detail`, contains the word
+  `outcome` or `outcomes` in any case or whose `loc` names `outcomes`, or
+  answered without them. Any other 403 stays an
   `APIError`. A call with outcomes never falls back to version 1. Add
   `FirewallMiddlewareError`, returned for a `WithOutcomes` rule whose handler
   is of another result type where the rule applies in Block mode. `Flush`
