@@ -1840,3 +1840,30 @@ func TestA422WhoseMessageNamesOutcomesIsARefusalOfTheOutcomes(t *testing.T) {
 		t.Fatalf("Classify error = %v, want an OutcomesCompatibilityError", err)
 	}
 }
+
+func TestA422BodyIsReadAsARefusalOfTheOutcomesTheSameWayInEverySDK(t *testing.T) {
+	for _, tc := range []struct {
+		body    string
+		refused bool
+	}{
+		{`{"detail": "Outcomes exceed 16 rules", "message": 42}`, true},
+		{`{"detail": null, "message": "Outcomes are not accepted"}`, true},
+		{`{"message": "outcomes are not accepted"}`, true},
+		{`{"detail": {"reason": "x"}, "message": "outcomes are not accepted"}`, false},
+		{`{"detail": 5, "message": "outcomes are not accepted"}`, false},
+		{`{"detail": "", "message": "outcomes are not accepted"}`, false},
+		{`{"message": [{"loc": ["body", "outcomes"]}]}`, false},
+		{`{"detail": "primary_outcome threshold misconfigured", "message": "outcomes"}`, false},
+	} {
+		_, url := newOutcomeRuntime(t, func(string, map[string]any) (int, any) {
+			return http.StatusUnprocessableEntity, rawReply(tc.body)
+		})
+		fw := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{{Slug: "scraping", Prompt: scrapingPrompt}}})
+
+		_, err := fw.Classify(context.Background(), "event")
+
+		if errors.As(err, new(*OutcomesCompatibilityError)) != tc.refused {
+			t.Fatalf("%s: Classify error = %v, want a refusal %v", tc.body, err, tc.refused)
+		}
+	}
+}
