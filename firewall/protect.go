@@ -175,13 +175,13 @@ func ProtectWithOutput[T any](
 	func() {
 		returned := false
 		defer func() {
-			deciding := false
+			handlersRunning := false
 			if !returned {
 				operationEr = errOperationDidNotReturn
-				deciding = !stage.CompareAndSwap(awaitingVerdict, abandoned)
+				handlersRunning = !stage.CompareAndSwap(awaitingVerdict, abandoned)
 			}
 			close(operated)
-			if deciding {
+			if handlersRunning {
 				cancel(errOperationDidNotReturn)
 				<-decided
 			}
@@ -309,6 +309,9 @@ func (f *Firewall) Flush(ctx context.Context) error {
 	waiter := f.pending.enterFlush()
 	err := f.pending.drain(ctx)
 	if unevaluated := f.pending.leaveFlush(waiter); unevaluated != nil {
+		if err == nil {
+			return unevaluated
+		}
 		return errors.Join(unevaluated, err)
 	}
 	return err

@@ -419,8 +419,8 @@ lists them in.
   `next` ran the operation, it still gets `ProtectWithOutput`'s output check.
 - `next` returns what the handlers after it decided, so a `ProtectHandler[T]`
   can answer a later handler's error or block with a value, as handlers can in
-  the Python and TypeScript SDKs. When the operation never ran, that value
-  replaces the result and gets no output check.
+  the Python and TypeScript SDKs. When no `next` reached the operation, that
+  value replaces the result and gets no output check.
 - `next` can be called once, and only while its handler runs; otherwise it
   returns `*firewall.FirewallMiddlewareError`. So does a `WithOutcomes[T]` rule
   of another result type than the `Protect` call returns, when it applies to
@@ -429,14 +429,16 @@ lists them in.
   the verdict is in, or the block when the verdict blocks, and no handler
   runs. Once the verdict has arrived, a failure reaches the handlers through
   `next`, so a `ProtectHandler[T]` can recover from it with a value. An
-  `OutcomeHandler` that calls `next` ends the call with the error `next`
-  returned.
+  `OutcomeHandler` that calls `next` and returns nil ends the call with the
+  error `next` returned.
 - A handler that returns an error or panics cancels the operation before
   `Protect` waits for a `next` it left running on another goroutine.
 - A handler's panic is raised again on the goroutine that called `Protect`,
   also when the handler ran inside a `next` called on another goroutine; that
   `next` returns an error. When a handler panics after a `next` it started has
-  also panicked, the handler's own panic is raised.
+  also panicked, the handler's own panic is raised. When the operation panics
+  while handlers run, `Protect` waits for them and raises the operation's
+  panic.
 - A handler of the input check that exits its goroutine, for example through
   `t.FailNow`, ends the call with an error once a `next` it started has
   returned. Handlers of `ProtectWithOutput`'s output check run on the goroutine

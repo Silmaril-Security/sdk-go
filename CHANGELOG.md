@@ -2,6 +2,9 @@
 
 ## v1.1.0
 
+- `Flush` returns the compatibility error it was waiting for even when its
+  context ends first, joined with the context's error. A `WithOutcomes` rule
+  of another result type is refused only where it applies, in Block mode.
 - Add custom outcomes (Classify contract 2.1.0). Rules are set with
   `Options.Outcomes` on the client or `WithOutcomes` on a call, are sent as a
   flat `{slug: prompt}` object in declaration order, and every triggered

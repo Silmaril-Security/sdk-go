@@ -66,7 +66,8 @@ type ProtectNextFunc[T any] func(ctx context.Context) (T, error)
 // ProtectHandler runs when its outcome triggers in Block mode on a Protect
 // call that returns T. Returning next(ctx) continues. Returning a value
 // without calling next replaces the operation's result and cancels the
-// operation; a value returned after next still gets the output check.
+// operation; a value returned after next reached the operation still gets
+// the output check.
 // Returning an error ends the call with that error. next can be called only
 // while the handler runs.
 type ProtectHandler[T any] func(ctx context.Context, event *OutcomeContext, next ProtectNextFunc[T]) (T, error)

@@ -1721,22 +1721,19 @@ func TestAFlushWhoseContextEndsStillReturnsTheCompatibilityError(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	flushed := make(chan error, 1)
 	go func() { flushed <- fw.Flush(ctx) }()
-	for waiting := 0; waiting == 0; {
-		fw.pending.mu.Lock()
-		waiting = len(fw.pending.flushes)
-		fw.pending.mu.Unlock()
-		time.Sleep(time.Millisecond)
-	}
+	waitUntil(t, fw, func(p *pendingVerdicts) bool { return len(p.flushes) == 1 })
 	close(release)
+	waitUntil(t, fw, func(p *pendingVerdicts) bool { return p.flushes[0].unevaluated != nil })
+	cancel()
 
 	err := <-flushed
 
-	if !errors.As(err, new(*OutcomesCompatibilityError)) || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Flush error = %v, want the compatibility error joined with the deadline", err)
+	if !errors.As(err, new(*OutcomesCompatibilityError)) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("Flush error = %v, want the compatibility error joined with the cancellation", err)
 	}
 }
 
