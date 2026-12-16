@@ -1786,3 +1786,23 @@ func TestATypedRuleOfAnotherResultTypeIsRefusedOnlyWhereItCouldRun(t *testing.T)
 		t.Fatalf("ProtectWithOutput error = %v, want a FirewallMiddlewareError", err)
 	}
 }
+
+func TestAMalformedOutcomesFieldIsUnevaluatedOutcomesOnlyWhenOutcomesWereSent(t *testing.T) {
+	for name, outcomes := range map[string]any{"object": map[string]any{"scraping": 0.9}, "string": "scraping", "numbers": []any{1}} {
+		reply := map[string]any{"results": []any{map[string]any{
+			"action": "block", "source": "model", "confidence": nil, "severity": nil,
+			"outcome": "secret_exposure", "outcomes": outcomes, "governance": nil, "model_id": "m",
+		}}}
+		_, url := newOutcomeRuntime(t, always(reply))
+
+		_, sent := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{{Slug: "scraping", Prompt: scrapingPrompt}}}).Classify(context.Background(), "event")
+		plain, err := newOutcomeFirewall(t, url, Options{}).Classify(context.Background(), "event")
+
+		if !errors.As(sent, new(*OutcomesCompatibilityError)) {
+			t.Fatalf("%s: Classify with outcomes = %v, want an OutcomesCompatibilityError", name, sent)
+		}
+		if !errors.As(err, new(*FirewallBlockedError)) || plain.Action != ActionBlock || plain.Outcomes != "" {
+			t.Fatalf("%s: Classify without outcomes = %+v, %v, want the block with no outcomes", name, plain, err)
+		}
+	}
+}

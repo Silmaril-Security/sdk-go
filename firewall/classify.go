@@ -657,7 +657,7 @@ func blockResultFromDecision(item decision, requestedMode FirewallMode, outcomes
 	}
 	outcomes, err := triggered(item.Outcomes.slugs)
 	if outcomesSent && item.Outcomes.malformed {
-		err = errors.New("firewall: response outcomes must be a list of slugs or null")
+		err = &OutcomesCompatibilityError{Reason: "the response's outcomes field is not a list of slugs or null"}
 	}
 	if err != nil {
 		if outcomesSent {
