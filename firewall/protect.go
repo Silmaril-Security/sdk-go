@@ -82,9 +82,6 @@ func ProtectWithOutput[T any](
 	if err != nil {
 		return zero, err
 	}
-	if err := matchResultType[T](inputRules, outputRules); err != nil {
-		return zero, err
-	}
 
 	if mode == ModeShadow || mode == ModeWarn {
 		background := withBackgroundRetries(context.WithoutCancel(ctx))
@@ -102,6 +99,13 @@ func ProtectWithOutput[T any](
 			})
 		}
 		return result, nil
+	}
+	checkedRules := [][]outcomeRule{inputRules}
+	if output != nil {
+		checkedRules = append(checkedRules, outputRules)
+	}
+	if err := matchResultType[T](checkedRules...); err != nil {
+		return zero, err
 	}
 
 	operationCtx, cancel := context.WithCancelCause(ctx)
@@ -171,11 +175,16 @@ func ProtectWithOutput[T any](
 	func() {
 		returned := false
 		defer func() {
+			deciding := false
 			if !returned {
 				operationEr = errOperationDidNotReturn
-				stage.CompareAndSwap(awaitingVerdict, abandoned)
+				deciding = !stage.CompareAndSwap(awaitingVerdict, abandoned)
 			}
 			close(operated)
+			if deciding {
+				cancel(errOperationDidNotReturn)
+				<-decided
+			}
 		}()
 		operationT, operationEr = operation(operationCtx)
 		returned = true
@@ -248,6 +257,18 @@ func (e OutcomeContext) blocked() *FirewallBlockedError {
 	return &FirewallBlockedError{PromptText: e.Text, Hook: e.Hook, ToolName: e.ToolName, Result: e.Result}
 }
 
+func copyGovernanceDecision(decision *GovernanceDecision) *GovernanceDecision {
+	if decision == nil {
+		return nil
+	}
+	copied := *decision
+	if decision.Resource != nil {
+		resource := *decision.Resource
+		copied.Resource = &resource
+	}
+	return &copied
+}
+
 func blocks(result BlockResult) bool {
 	return result.Action != ActionAllow && (result.Mode == "" || result.Mode == ModeBlock)
 }
@@ -282,12 +303,13 @@ func snapshotClassifyConfig(cfg classifyConfig) (classifyConfig, error) {
 //
 // Flush returns an OutcomesCompatibilityError when a background check's
 // custom outcomes were not evaluated: to every Flush waiting when the check
-// failed. A later Flush does not return it.
+// failed, joined with ctx's error when ctx ended first. A later Flush does
+// not return it.
 func (f *Firewall) Flush(ctx context.Context) error {
 	waiter := f.pending.enterFlush()
 	err := f.pending.drain(ctx)
-	if unevaluated := f.pending.leaveFlush(waiter, err == nil); unevaluated != nil {
-		return unevaluated
+	if unevaluated := f.pending.leaveFlush(waiter); unevaluated != nil {
+		return errors.Join(unevaluated, err)
 	}
 	return err
 }

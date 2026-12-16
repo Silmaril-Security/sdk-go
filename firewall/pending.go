@@ -67,13 +67,10 @@ func (p *pendingVerdicts) enterFlush() *flushWaiter {
 	return waiter
 }
 
-func (p *pendingVerdicts) leaveFlush(waiter *flushWaiter, completed bool) *OutcomesCompatibilityError {
+func (p *pendingVerdicts) leaveFlush(waiter *flushWaiter) *OutcomesCompatibilityError {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.flushes = slices.DeleteFunc(p.flushes, func(registered *flushWaiter) bool { return registered == waiter })
-	if !completed {
-		return nil
-	}
 	return waiter.unevaluated
 }
 

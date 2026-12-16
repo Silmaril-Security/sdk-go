@@ -105,6 +105,9 @@ type OutcomesCompatibilityError struct {
 }
 
 func (e *OutcomesCompatibilityError) Error() string {
+	if e.Err != nil {
+		return "firewall: custom outcomes were not evaluated: " + e.Reason + ": " + e.Err.Error()
+	}
 	return "firewall: custom outcomes were not evaluated: " + e.Reason
 }
 

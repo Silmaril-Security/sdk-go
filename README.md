@@ -231,6 +231,7 @@ type Options struct {
     Review           firewall.ReviewLevel // optional: standard or deep; empty omits the wire field
     MaxConcurrent    int                  // default: 32 classifications in flight beside Protect callers
     MaxQueued        int                  // default: 64 unjoined background classifications per conversation
+    Outcomes         []OutcomeRule        // optional: custom outcomes, and handlers for built-in ones; see Custom Outcomes
 }
 ```
 
@@ -415,14 +416,21 @@ lists them in.
 - A `ProtectHandler[T]`, given to one call with `WithOutcomes[T]`, can also
   return a value of the operation's result type. Returned without calling
   `next`, it replaces the result and cancels the operation. Returned after
-  `next`, it still gets `ProtectWithOutput`'s output check.
+  `next` ran the operation, it still gets `ProtectWithOutput`'s output check.
+- `next` returns what the handlers after it decided, so a `ProtectHandler[T]`
+  can answer a later handler's error or block with a value, as handlers can in
+  the Python and TypeScript SDKs. When the operation never ran, that value
+  replaces the result and gets no output check.
 - `next` can be called once, and only while its handler runs; otherwise it
   returns `*firewall.FirewallMiddlewareError`. So does a `WithOutcomes[T]` rule
-  used with a `Protect` call of another result type.
+  of another result type than the `Protect` call returns, when it applies to
+  the input check or to `ProtectWithOutput`'s output check in Block mode.
 - An operation that fails before the verdict arrives returns its error once
   the verdict is in, or the block when the verdict blocks, and no handler
   runs. Once the verdict has arrived, a failure reaches the handlers through
-  `next`, so a handler can recover from it.
+  `next`, so a `ProtectHandler[T]` can recover from it with a value. An
+  `OutcomeHandler` that calls `next` ends the call with the error `next`
+  returned.
 - A handler that returns an error or panics cancels the operation before
   `Protect` waits for a `next` it left running on another goroutine.
 - A handler's panic is raised again on the goroutine that called `Protect`,
@@ -451,9 +459,11 @@ pass. Its `Err` holds the API error. Any other 403, such as a revoked API key,
 is the usual `*firewall.APIError`. A call with outcomes never falls back to
 version 1, and it tries version 2 again even after a call without outcomes
 fell back. For a background check in Shadow or Warn mode, `Flush` returns the
-error to every `Flush` waiting when the check failed; a later `Flush` does
+error to every `Flush` waiting when the check failed, joined with the
+context's error when that `Flush` ran out of time first; a later `Flush` does
 not. An error from a check that failed before any `Flush` started is not
-returned by a later `Flush`.
+returned by a later `Flush`. The error's message names the API error's
+status; a 422's `detail` is in `Err`.
 
 ## Decisions
 
@@ -466,6 +476,7 @@ Each classified text produces one `BlockResult`:
 | `Confidence` | `ConfidenceVeryLow` to `ConfidenceVeryHigh`, empty | How confident the Firewall's assessment of the item is, when that assessment is the reason for the block. |
 | `Severity` | `SeverityMinimal` to `SeverityCritical`, empty | How severe that assessment rates the item, under the same condition. |
 | `Outcome` | `HarmfulOutcome`, empty | The predicted harm, on a model block that has one. Open type. |
+| `Outcomes` | `TriggeredOutcomes`, empty | Every outcome that triggered, built-in and custom, as the runtime reported them. |
 | `Governance` | `*GovernanceDecision`, nil | The governance decision for the request's resource. |
 | `ModelID` | string, empty | The identifier of the model release that classified the item, for provenance. |
 | `Review` | `ReviewStandard`, `ReviewDeep`, empty | The acknowledged explicit review selection. |
@@ -475,8 +486,11 @@ Each classified text produces one `BlockResult`:
 are set only when that assessment is the reason for the block. They are empty
 on an allow, on a block that came from a governance policy, and on a block the
 Firewall reached without that assessment. `Source`, `Confidence`, `Severity`,
-`Outcome`, and `ModelID` are evidence: the SDK returns them as the runtime sent
-them, including values it does not know, and never enforces on them. A response
+`ModelID`, and, for `Classify`, `Outcome` and `Outcomes` are evidence: the SDK
+returns them as the runtime sent them, including values it does not know, and
+never enforces on them. `Protect` runs outcome handlers on `Outcome` and
+`Outcomes`, and a handler can turn a block into a pass; see
+[Custom Outcomes](#custom-outcomes). A response
 without one result per input, or with a result whose `action` is missing or not
 a string, is an error. Results carry no score or threshold. The Firewall backend owns the
 threat decision and its tuning, and the SDK sends no `threshold`.
@@ -487,9 +501,11 @@ The SDK calls `POST /v2/classify`. It derives that endpoint from `APIURL` by
 removing a trailing slash and a final `/v2/classify` or `/classify` path and
 keeping the query string, so an existing `/classify` URL needs no change.
 
-When `/v2/classify` answers HTTP 403, 404, or 405, the runtime may predate it:
-the SDK sends the same request to `/classify` and returns that response,
-success or error. A successful fallback is remembered for the life of the
+When `/v2/classify` answers HTTP 403, 404, or 405 to a call without custom
+outcomes, the runtime may predate it: the SDK sends the same request to
+`/classify` and returns that response, success or error. A call with custom
+outcomes never falls back; see
+[Deployments that do not evaluate custom outcomes](#deployments-that-do-not-evaluate-custom-outcomes). A successful fallback is remembered for the life of the
 `Firewall`, so later calls go straight to `/classify`. The SDK adapts each
 `/classify` result. `Action` is `block` when its `prediction` is `MALICIOUS` or
 governance blocks, which is the 0.x enforcement rule, so an adapted result

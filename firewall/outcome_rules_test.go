@@ -1622,3 +1622,171 @@ func TestAMetadataCopyFailureReachesTheCaller(t *testing.T) {
 		t.Fatalf("enforceOutcomes = %v with a handler run %v, want the metadata error before any handler", err, ran)
 	}
 }
+
+func TestAHandlerCanAnswerALaterHandlersDenialAndItsValueGetsNoOutputCheck(t *testing.T) {
+	runtime, url := newOutcomeRuntime(t, always(triggeredReply("secret_exposure", "refund_fraud")))
+	fw := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{{
+		Slug: "refund_fraud", Prompt: "Refund fraud.",
+		Handler: func(context.Context, *OutcomeContext, NextFunc) error { return errors.New("denied") },
+	}}})
+	got, err := ProtectWithOutput(context.Background(), fw, "event", answer, func(result string) string { return result }, WithOutcomes([]ProtectRule[string]{{
+		Slug: "secret_exposure",
+		Handler: func(ctx context.Context, _ *OutcomeContext, next ProtectNextFunc[string]) (string, error) {
+			if _, err := next(ctx); err != nil {
+				return "fallback", nil
+			}
+			return "unexpected", nil
+		},
+	}}))
+
+	if err != nil || got != "fallback" {
+		t.Fatalf("ProtectWithOutput = %q, %v, want the outer handler's fallback", got, err)
+	}
+	if requests := runtime.seen(); len(requests) != 1 {
+		t.Fatalf("requests = %d, want only the input check", len(requests))
+	}
+}
+
+func TestAHandlerCanWriteMetadataWhenTheCallHadNone(t *testing.T) {
+	_, url := newOutcomeRuntime(t, always(triggeredReply("scraping")))
+	fw := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{{
+		Slug: "scraping", Prompt: scrapingPrompt,
+		Handler: func(ctx context.Context, event *OutcomeContext, next NextFunc) error {
+			event.Metadata["reviewed_by"] = "audit"
+			return next(ctx)
+		},
+	}}})
+
+	if got, err := Protect(context.Background(), fw, "event", answer); err != nil || got != "answer" {
+		t.Fatalf("Protect = %q, %v, want the answer", got, err)
+	}
+}
+
+func TestEachHandlerGetsItsOwnCopyOfTheGovernanceDecision(t *testing.T) {
+	reply := triggeredReply("scraping", "bulk_export")
+	reply.(map[string]any)["results"].([]any)[0].(map[string]any)["governance"] = map[string]any{
+		"action": "allow", "policy_version": "p1", "reason": "allowed",
+		"resource": map[string]any{"kind": "tool", "id": "export"},
+	}
+	_, url := newOutcomeRuntime(t, always(reply))
+	var seen []string
+	edit := func(ctx context.Context, event *OutcomeContext, _ NextFunc) error {
+		seen = append(seen, event.Result.Governance.Reason+"/"+event.Result.Governance.Resource.ID)
+		event.Result.Governance.Reason = "changed"
+		event.Result.Governance.Resource.ID = "changed"
+		return nil
+	}
+	fw := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{
+		{Slug: "scraping", Prompt: scrapingPrompt, Handler: func(ctx context.Context, event *OutcomeContext, next NextFunc) error {
+			_ = edit(ctx, event, next)
+			return next(ctx)
+		}},
+		{Slug: "bulk_export", Prompt: exportPrompt, Handler: edit},
+	}})
+
+	_, err := Protect(context.Background(), fw, "event", answer)
+
+	var blocked *FirewallBlockedError
+	if !errors.As(err, &blocked) || blocked.Result.Governance.Reason != "allowed" || blocked.Result.Governance.Resource.ID != "export" {
+		t.Fatalf("Protect error = %v, want the block with the verdict's own governance", err)
+	}
+	if !slices.Equal(seen, []string{"allowed/export", "allowed/export"}) {
+		t.Fatalf("handlers saw %v, want the verdict's governance each time", seen)
+	}
+}
+
+func TestACompatibilityErrorNamesTheAPIErrorBehindIt(t *testing.T) {
+	err := &OutcomesCompatibilityError{Reason: "the deployment refused the request", Err: &APIError{Status: 422, Body: `{"detail": "outcome slug \"x\" is reserved"}`}}
+
+	if !strings.Contains(err.Error(), "the deployment refused the request") || !strings.Contains(err.Error(), "422") {
+		t.Fatalf("Error() = %q, want the reason and the API error's status", err.Error())
+	}
+}
+
+func TestAFlushWhoseContextEndsStillReturnsTheCompatibilityError(t *testing.T) {
+	release, finish := make(chan struct{}), make(chan struct{})
+	_, url := newOutcomeRuntime(t, func(_ string, body map[string]any) (int, any) {
+		if body["text"] == "slow" {
+			<-finish
+			return http.StatusOK, allowedReply()
+		}
+		<-release
+		return http.StatusNotFound, map[string]any{"detail": "Not Found"}
+	})
+	t.Cleanup(func() { close(finish) })
+	fw := newOutcomeFirewall(t, url, Options{Mode: ModeShadow, Outcomes: []OutcomeRule{{Slug: "scraping", Prompt: scrapingPrompt}}})
+	for _, text := range []string{"slow", "fast"} {
+		if _, err := Protect(context.Background(), fw, text, answer, WithHook(HookUserInput),
+			WithMetadata(ClassificationMetadata{"conversationId": text})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	flushed := make(chan error, 1)
+	go func() { flushed <- fw.Flush(ctx) }()
+	for waiting := 0; waiting == 0; {
+		fw.pending.mu.Lock()
+		waiting = len(fw.pending.flushes)
+		fw.pending.mu.Unlock()
+		time.Sleep(time.Millisecond)
+	}
+	close(release)
+
+	err := <-flushed
+
+	if !errors.As(err, new(*OutcomesCompatibilityError)) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Flush error = %v, want the compatibility error joined with the deadline", err)
+	}
+}
+
+func TestAnOperationThatPanicsWhileHandlersRunWaitsForThem(t *testing.T) {
+	_, url := newOutcomeRuntime(t, always(triggeredReply("scraping")))
+	entered := make(chan struct{})
+	var finished atomic.Bool
+	fw := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{{
+		Slug: "scraping", Prompt: scrapingPrompt,
+		Handler: func(ctx context.Context, _ *OutcomeContext, next NextFunc) error {
+			close(entered)
+			err := next(ctx)
+			time.Sleep(50 * time.Millisecond)
+			finished.Store(true)
+			return err
+		},
+	}}})
+
+	recovered := func() (recovered any) {
+		defer func() { recovered = recover() }()
+		_, _ = Protect(context.Background(), fw, "event", func(context.Context) (string, error) {
+			<-entered
+			panic("operation failed")
+		})
+		return nil
+	}()
+
+	if recovered != "operation failed" || !finished.Load() {
+		t.Fatalf("recovered %v with handler finished %v; want the operation's panic after the handler finished", recovered, finished.Load())
+	}
+}
+
+func TestATypedRuleOfAnotherResultTypeIsRefusedOnlyWhereItCouldRun(t *testing.T) {
+	_, url := newOutcomeRuntime(t, always(allowedReply()))
+	outputOnly := WithOutcomes([]ProtectRule[int]{{
+		Slug: "leak", Prompt: "Leaks a secret.", Hooks: []HookLabel{HookLLMOutput},
+		Handler: func(ctx context.Context, _ *OutcomeContext, next ProtectNextFunc[int]) (int, error) { return next(ctx) },
+	}})
+
+	for name, fw := range map[string]*Firewall{
+		"block mode without an output check": newOutcomeFirewall(t, url, Options{}),
+		"shadow mode":                        newOutcomeFirewall(t, url, Options{Mode: ModeShadow}),
+	} {
+		if got, err := Protect(context.Background(), fw, "event", answer, WithHook(HookUserInput), outputOnly); err != nil || got != "answer" {
+			t.Fatalf("%s: Protect = %q, %v, want the answer", name, got, err)
+		}
+	}
+	_, err := ProtectWithOutput(context.Background(), newOutcomeFirewall(t, url, Options{}), "event", answer,
+		func(result string) string { return result }, WithHook(HookUserInput), outputOnly)
+	if !errors.As(err, new(*FirewallMiddlewareError)) {
+		t.Fatalf("ProtectWithOutput error = %v, want a FirewallMiddlewareError", err)
+	}
+}

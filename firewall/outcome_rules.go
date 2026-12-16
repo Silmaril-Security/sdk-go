@@ -334,6 +334,9 @@ func enforceOutcomes[T any](
 		if err != nil {
 			return zero, err
 		}
+		if copied == nil {
+			copied = ClassificationMetadata{}
+		}
 		metadata[i] = copied
 	}
 	var run func(index int) ProtectNextFunc[T]
@@ -350,6 +353,7 @@ func enforceOutcomes[T any](
 			handled := event
 			handled.Outcome = outcome
 			handled.Metadata = metadata[index]
+			handled.Result.Governance = copyGovernanceDecision(event.Result.Governance)
 			next := once(outcome, run(index+1))
 			returned := false
 			if rules[at].typed != nil {
