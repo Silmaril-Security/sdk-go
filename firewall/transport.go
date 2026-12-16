@@ -123,9 +123,21 @@ func unevaluatedOutcomes(err error) error {
 	case missingRoute(apiErr):
 		return &OutcomesCompatibilityError{Reason: fmt.Sprintf("version 2 of the classify API answered HTTP %d", apiErr.Status), Err: apiErr}
 	case refusesOutcomes(apiErr):
-		return &OutcomesCompatibilityError{Reason: "the deployment refused the request", Err: apiErr}
+		return &OutcomesCompatibilityError{Reason: "the deployment refused the request: " + leading(apiErr.Body, refusalDetailRunes), Err: apiErr}
 	}
 	return err
+}
+
+const refusalDetailRunes = 300
+
+func leading(text string, runes int) string {
+	for i := range text {
+		if runes == 0 {
+			return text[:i]
+		}
+		runes--
+	}
+	return text
 }
 
 func refusesOutcomes(apiErr *APIError) bool {

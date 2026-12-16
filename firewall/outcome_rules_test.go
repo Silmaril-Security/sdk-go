@@ -1806,3 +1806,18 @@ func TestAMalformedOutcomesFieldIsUnevaluatedOutcomesOnlyWhenOutcomesWereSent(t 
 		}
 	}
 }
+
+func TestARefusalOfTheOutcomesNamesTheDeploymentsDetail(t *testing.T) {
+	detail := `outcome slug "scraping" prompt was refused by prompt screening`
+	_, url := newOutcomeRuntime(t, func(string, map[string]any) (int, any) {
+		return http.StatusUnprocessableEntity, map[string]any{"detail": detail + strings.Repeat(" padding", 100)}
+	})
+	fw := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{{Slug: "scraping", Prompt: scrapingPrompt}}})
+
+	_, err := fw.Classify(context.Background(), "event")
+
+	var unevaluated *OutcomesCompatibilityError
+	if !errors.As(err, &unevaluated) || !strings.Contains(err.Error(), "prompt was refused by prompt screening") || len([]rune(unevaluated.Reason)) > len("the deployment refused the request: ")+300 {
+		t.Fatalf("Classify error = %v, want the refusal with the first 300 characters of its detail", err)
+	}
+}
