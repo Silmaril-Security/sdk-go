@@ -423,8 +423,9 @@ lists them in.
   value replaces the result and gets no output check.
 - `next` can be called once, and only while its handler runs; otherwise it
   returns `*firewall.FirewallMiddlewareError`. So does a `WithOutcomes[T]` rule
-  of another result type than the `Protect` call returns, when it applies to
-  the input check or to `ProtectWithOutput`'s output check in Block mode.
+  whose handler is of another result type than the `Protect` call returns,
+  when it applies to the input check or to `ProtectWithOutput`'s output check
+  in Block mode.
 - An operation that fails before the verdict arrives returns its error once
   the verdict is in, or the block when the verdict blocks, and no handler
   runs. Once the verdict has arrived, a failure reaches the handlers through

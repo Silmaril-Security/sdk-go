@@ -2,9 +2,6 @@
 
 ## v1.1.0
 
-- `Flush` returns the compatibility error it was waiting for even when its
-  context ends first, joined with the context's error. A `WithOutcomes` rule
-  of another result type is refused only where it applies, in Block mode.
 - Add custom outcomes (Classify contract 2.1.0). Rules are set with
   `Options.Outcomes` on the client or `WithOutcomes` on a call, are sent as a
   flat `{slug: prompt}` object in declaration order, and every triggered
@@ -27,9 +24,11 @@
   `detail` contains the word `outcome` or `outcomes` or whose `loc` names
   `outcomes`, or answered without them. Any other 403 stays an
   `APIError`. A call with outcomes never falls back to version 1. Add
-  `FirewallMiddlewareError`. `Flush` returns the compatibility error of a
-  background check to every `Flush` waiting when the check failed, and not to
-  a later one.
+  `FirewallMiddlewareError`, returned for a `WithOutcomes` rule whose handler
+  is of another result type where the rule applies in Block mode. `Flush`
+  returns the compatibility error of a background check to every `Flush`
+  waiting when the check failed, joined with the context's error when that
+  `Flush` runs out of time first, and not to a later one.
 - A call without a hook returns an error before anything is sent while a rule
   with a prompt names `Hooks`, because the API has no default hook. A rule
   without a prompt that names `Hooks` is not applied to such a call, so its

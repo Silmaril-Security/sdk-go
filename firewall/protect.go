@@ -175,13 +175,13 @@ func ProtectWithOutput[T any](
 	func() {
 		returned := false
 		defer func() {
-			handlersRunning := false
+			verdictTaken := false
 			if !returned {
 				operationEr = errOperationDidNotReturn
-				handlersRunning = !stage.CompareAndSwap(awaitingVerdict, abandoned)
+				verdictTaken = !stage.CompareAndSwap(awaitingVerdict, abandoned)
 			}
 			close(operated)
-			if handlersRunning {
+			if verdictTaken {
 				cancel(errOperationDidNotReturn)
 				<-decided
 			}

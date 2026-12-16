@@ -116,8 +116,9 @@ func (e *OutcomesCompatibilityError) Unwrap() error {
 }
 
 // FirewallMiddlewareError is returned when an outcome handler misuses its
-// continuation, or when a WithOutcomes rule of another result type than the
-// Protect call returns applies to one of its checks in Block mode.
+// continuation, or when a WithOutcomes rule whose handler is of another
+// result type than the Protect call returns applies to one of its checks in
+// Block mode.
 type FirewallMiddlewareError struct {
 	Reason string
 }

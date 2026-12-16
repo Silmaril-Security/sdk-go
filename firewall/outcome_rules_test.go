@@ -592,8 +592,7 @@ func TestEveryConcurrentFlushSeesABackgroundCompatibilityError(t *testing.T) {
 	close(release)
 
 	for range 2 {
-		var unevaluated *OutcomesCompatibilityError
-		if err := <-errs; !errors.As(err, &unevaluated) {
+		if err, ok := (<-errs).(*OutcomesCompatibilityError); !ok {
 			t.Fatalf("Flush = %v, want an OutcomesCompatibilityError", err)
 		}
 	}
