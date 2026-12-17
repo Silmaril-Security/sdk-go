@@ -50,11 +50,12 @@ func main() {
 		outcomes = append(outcomes, fw.OutcomeRule{Slug: r.Slug, Prompt: r.Prompt, Hooks: []fw.HookLabel{fw.HookToolResponse}, Handler: handler})
 	}
 	var result fw.BlockResult
+	var verdicts []fw.ClassifyEvent
 	client, err := fw.New(fw.Options{
 		APIKey:     os.Getenv("SILMARIL_API_KEY"),
 		APIURL:     os.Getenv("SILMARIL_API_URL"),
 		Mode:       fw.ModeBlock,
-		OnClassify: func(event fw.ClassifyEvent) { result = event.Result },
+		OnClassify: func(event fw.ClassifyEvent) { verdicts = append(verdicts, event) },
 		Outcomes:   outcomes,
 	})
 	must(err)
@@ -66,7 +67,7 @@ func main() {
 	for _, item := range scenario.Cases {
 		id := run + "-" + item.ID
 		handled = []string{}
-		result = fw.BlockResult{}
+		verdicts = nil
 		summary, err := fw.Protect(ctx, client, item.Text,
 			func(context.Context) (string, error) { return "Search performance improved; settings fixed.\n", nil },
 			fw.WithHook(fw.HookToolResponse), fw.WithToolName(scenario.ToolName), fw.WithRequestID(id))
@@ -75,6 +76,10 @@ func main() {
 		if err != nil && !blocked {
 			panic("classification failed")
 		}
+		if len(verdicts) != 1 || verdicts[0].Hook != fw.HookToolResponse || verdicts[0].Text != item.Text {
+			panic("protect did not report exactly this case's verdict")
+		}
+		result = verdicts[0].Result
 		path := item.ID + ".summary.txt"
 		if !blocked {
 			must(os.WriteFile(path, []byte(summary), 0600))
