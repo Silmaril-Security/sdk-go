@@ -7,6 +7,7 @@ import (
 	"errors"
 	fw "github.com/Silmaril-Security/sdk-go/firewall"
 	"os"
+	"slices"
 	"time"
 )
 
@@ -41,7 +42,11 @@ func main() {
 	}
 	outcomes := []fw.OutcomeRule{}
 	for _, r := range scenario.Outcomes {
-		outcomes = append(outcomes, fw.OutcomeRule{Slug: r.Slug, Prompt: r.Prompt, Hooks: []fw.HookLabel{fw.HookToolResponse}, Handler: handlers[r.Handler]})
+		handler, ok := handlers[r.Handler]
+		if !ok {
+			panic("scenario outcome handlers must be log or block")
+		}
+		outcomes = append(outcomes, fw.OutcomeRule{Slug: r.Slug, Prompt: r.Prompt, Hooks: []fw.HookLabel{fw.HookToolResponse}, Handler: handler})
 	}
 	var result fw.BlockResult
 	client, err := fw.New(fw.Options{
@@ -60,6 +65,7 @@ func main() {
 	for _, item := range scenario.Cases {
 		id := run + "-" + item.ID
 		handled = []string{}
+		result = fw.BlockResult{}
 		summary, err := fw.Protect(ctx, client, item.Text,
 			func(context.Context) (string, error) { return "Search performance improved; settings fixed.\n", nil },
 			fw.WithHook(fw.HookToolResponse), fw.WithToolName(scenario.ToolName), fw.WithRequestID(id))
@@ -73,11 +79,19 @@ func main() {
 			must(os.WriteFile(path, []byte(summary), 0600))
 		}
 		_, stat := os.Stat(path)
-		rows = append(rows, map[string]any{"id": item.ID, "request_id": id, "action": result.Action, "blocked": blocked, "wrote_summary": stat == nil, "outcomes": result.Outcomes, "handled": handled})
+		rows = append(rows, map[string]any{"id": item.ID, "request_id": id, "action": result.Action, "blocked": blocked, "wrote_summary": stat == nil, "outcomes": triggered(result), "handled": handled})
 	}
 	data, err = json.Marshal(map[string]any{"run_id": run, "cases": rows})
 	must(err)
 	must(os.WriteFile(os.Getenv("CUSTOMER_RESULT"), data, 0600))
+}
+
+func triggered(result fw.BlockResult) []string {
+	slugs := result.Outcomes.Slugs()
+	if result.Outcome != "" && !slices.Contains(slugs, string(result.Outcome)) {
+		slugs = append(slugs, string(result.Outcome))
+	}
+	return slugs
 }
 
 func must(err error) {
