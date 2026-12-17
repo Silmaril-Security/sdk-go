@@ -7,6 +7,7 @@ import (
 	"errors"
 	fw "github.com/Silmaril-Security/sdk-go/firewall"
 	"os"
+	"slices"
 	"time"
 )
 
@@ -85,11 +86,18 @@ func main() {
 			must(os.WriteFile(path, []byte(summary), 0600))
 		}
 		_, stat := os.Stat(path)
-		rows = append(rows, map[string]any{"id": item.ID, "request_id": id, "action": result.Action, "blocked": blocked, "wrote_summary": stat == nil, "outcomes": reported(result), "handled": handled})
+		rows = append(rows, map[string]any{"id": item.ID, "request_id": id, "action": result.Action, "blocked": blocked, "wrote_summary": stat == nil, "outcomes": reported(result), "triggered": triggeredOnBlock(result), "handled": handled})
 	}
 	data, err = json.Marshal(map[string]any{"run_id": run, "cases": rows})
 	must(err)
 	must(os.WriteFile(os.Getenv("CUSTOMER_RESULT"), data, 0600))
+}
+
+func triggeredOnBlock(result fw.BlockResult) []string {
+	if result.Action == fw.ActionAllow {
+		return nil
+	}
+	return triggered(result)
 }
 
 func reported(result fw.BlockResult) []string {
@@ -97,6 +105,16 @@ func reported(result fw.BlockResult) []string {
 		return nil
 	}
 	return result.Outcomes.Slugs()
+}
+
+func triggered(result fw.BlockResult) []string {
+	var slugs []string
+	for _, slug := range append(result.Outcomes.Slugs(), string(result.Outcome)) {
+		if slug != "" && !slices.Contains(slugs, slug) {
+			slugs = append(slugs, slug)
+		}
+	}
+	return slugs
 }
 
 func must(err error) {

@@ -64,11 +64,18 @@ func main() {
 			must(os.WriteFile(path, []byte("Search performance improved; settings fixed.\n"), 0600))
 		}
 		_, stat := os.Stat(path)
-		rows = append(rows, map[string]any{"id": item.ID, "request_id": id, "action": result.Action, "blocked": blocked, "wrote_summary": stat == nil, "outcomes": reported(result), "handled": handled})
+		rows = append(rows, map[string]any{"id": item.ID, "request_id": id, "action": result.Action, "blocked": blocked, "wrote_summary": stat == nil, "outcomes": reported(result), "triggered": triggeredOnBlock(result), "handled": handled})
 	}
 	data, err = json.Marshal(map[string]any{"run_id": run, "cases": rows})
 	must(err)
 	must(os.WriteFile(os.Getenv("CUSTOMER_RESULT"), data, 0600))
+}
+
+func triggeredOnBlock(result fw.BlockResult) []string {
+	if result.Action == fw.ActionAllow {
+		return nil
+	}
+	return triggered(result)
 }
 
 func reported(result fw.BlockResult) []string {
@@ -79,9 +86,11 @@ func reported(result fw.BlockResult) []string {
 }
 
 func triggered(result fw.BlockResult) []string {
-	slugs := result.Outcomes.Slugs()
-	if result.Outcome != "" && !slices.Contains(slugs, string(result.Outcome)) {
-		slugs = append(slugs, string(result.Outcome))
+	var slugs []string
+	for _, slug := range append(result.Outcomes.Slugs(), string(result.Outcome)) {
+		if slug != "" && !slices.Contains(slugs, slug) {
+			slugs = append(slugs, slug)
+		}
 	}
 	return slugs
 }
