@@ -46,6 +46,9 @@
   `OutcomesCompatibilityError` when an item's hook would send custom outcomes.
 - Read a version 1 `primary_outcome` that is not text as no outcome instead of
   failing the call.
+## v1.0.8
+
+- Qualify existing SDK response fields against the producer's classify 2.1 fixtures.
 
 ## v1.0.7
 
