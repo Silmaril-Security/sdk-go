@@ -657,12 +657,9 @@ func blockResultFromDecision(item decision, requestedMode FirewallMode, outcomes
 	}
 	outcome := item.Outcome
 	outcomes, err := triggered(item.Outcomes.slugs)
-	if item.Outcomes.malformed {
-		err = &OutcomesCompatibilityError{Reason: "the response's outcomes field is not a list of slugs or null"}
-	}
-	if err != nil {
+	if item.Outcomes.malformed || err != nil {
 		if outcomesSent {
-			return BlockResult{}, err
+			return BlockResult{}, &OutcomesCompatibilityError{Reason: "the response's outcomes field is not a list of slugs or null"}
 		}
 		outcome, outcomes = "", ""
 	}

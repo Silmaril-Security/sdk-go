@@ -25,11 +25,12 @@ import (
 // returned as soon as operation finishes and the classification completes in
 // the background; call Flush to wait for it.
 //
-// In Block mode a triggered outcome without a handler, declared or not,
-// blocks before any handler runs. Otherwise each triggered outcome's handler runs: the client's
+// In Block mode a triggered outcome no rule declares blocks before any
+// handler runs. Otherwise each triggered outcome's handler runs: the client's
 // OutcomeRule handlers and the call's WithOutcomes handlers, rules without a
-// prompt first and then custom outcomes, each in declared order. The
-// operation keeps running while they do; a handler that does not continue,
+// prompt first and then custom outcomes, each in declared order. A rule
+// without a handler blocks at its place. The operation keeps running while
+// they do; a handler that does not continue,
 // or that fails, cancels the operation's context the same way a block does.
 // A handler's panic is raised again on the caller's goroutine.
 //

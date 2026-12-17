@@ -1205,7 +1205,7 @@ func TestACallRuleWithoutAPromptCannotReplaceACustomOutcome(t *testing.T) {
 	}
 }
 
-func TestABuiltInOutcomesHandlerRunsBeforeACustomOutcomeDeclaredWithoutAHandler(t *testing.T) {
+func TestABuiltInOutcomesHandlerRunsBeforeACustomOutcomeThatBlocks(t *testing.T) {
 	verdict := triggeredReply("secret_exposure", "refund_fraud")
 	keepsBlock := func(context.Context, *OutcomeContext, NextFunc) error { return nil }
 	refunds := map[string]OutcomeRule{
@@ -1853,7 +1853,7 @@ func TestATypedRuleOfAnotherResultTypeIsRefusedOnlyWhereItCouldRun(t *testing.T)
 }
 
 func TestAMalformedOutcomesFieldIsUnevaluatedOutcomesOnlyWhenOutcomesWereSent(t *testing.T) {
-	for name, outcomes := range map[string]any{"object": map[string]any{"scraping": 0.9}, "string": "scraping", "numbers": []any{1}} {
+	for name, outcomes := range map[string]any{"object": map[string]any{"scraping": 0.9}, "string": "scraping", "numbers": []any{1}, "empty slug": []any{""}, "separator": []any{"a,b"}} {
 		reply := map[string]any{"results": []any{map[string]any{
 			"action": "block", "source": "model", "confidence": nil, "severity": nil,
 			"outcome": "secret_exposure", "outcomes": outcomes, "governance": nil, "model_id": "m",
@@ -1912,8 +1912,8 @@ func TestA422BodyIsReadAsARefusalOfTheOutcomesTheSameWayInEverySDK(t *testing.T)
 
 		_, err := fw.Classify(context.Background(), "event")
 
-		if errors.As(err, new(*OutcomesCompatibilityError)) != tc.refused {
-			t.Fatalf("%s: Classify error = %v, want a refusal %v", tc.body, err, tc.refused)
+		if errors.As(err, new(*OutcomesCompatibilityError)) != tc.refused || !tc.refused && !errors.As(err, new(*APIError)) {
+			t.Fatalf("%s: Classify error = %v, want a refusal %v, and the API error otherwise", tc.body, err, tc.refused)
 		}
 	}
 }

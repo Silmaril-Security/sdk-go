@@ -473,6 +473,12 @@ status, and for a refusal also the first 300 characters of the response
 body, which carries the deployment's detail, as in the Python and TypeScript
 SDKs. The whole body stays in `Err`.
 
+A deployment that rate-limits admits 30 distinct sets of custom outcomes per
+organization or API key per minute; a set sent again within the minute does
+not count twice. Past that it answers 429 with `Retry-After`; once the SDK's
+retries run out the call returns an `*firewall.APIError`. Keep rule sets stable
+instead of building prompts per request.
+
 ## Decisions
 
 Each classified text produces one `BlockResult`:
