@@ -24,7 +24,9 @@ go mod tidy
   edit them by hand.
 - Enforce only on `action`: any value other than `allow` is a block and is
   reported as `ActionBlock`. `source`, `confidence`, `severity`, `outcome`, and
-  `model_id` are evidence and are passed through as given.
+  `model_id` are evidence and are passed through as given, except that an
+  unusable `outcomes` field on a call without custom outcomes drops `outcome`
+  with it, so no handler can let the block through.
 - Keep public SDK code under `firewall/`. Package-level Go examples are allowed
   when explicitly requested and when they use generic, safe-to-publish data.
   Do not add runnable samples, demos, notebooks, tenant-specific examples, or

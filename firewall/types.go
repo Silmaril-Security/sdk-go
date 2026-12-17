@@ -120,7 +120,10 @@ type BlockResult struct {
 	Confidence Confidence `json:"confidence,omitempty"`
 	Severity   Severity   `json:"severity,omitempty"`
 	// Outcome is the predicted harm on a model block that has one.
-	Outcome    HarmfulOutcome      `json:"outcome,omitempty"`
+	Outcome HarmfulOutcome `json:"outcome,omitempty"`
+	// Outcomes is every outcome that triggered, as the runtime reported them.
+	// Empty when none did.
+	Outcomes   TriggeredOutcomes   `json:"outcomes,omitempty"`
 	Governance *GovernanceDecision `json:"governance,omitempty"`
 	// ModelID identifies the model release that classified the item, for
 	// provenance. Empty when the runtime reports none.
@@ -169,6 +172,9 @@ type Options struct {
 	// Across all conversations, including calls with no conversation, the
 	// client keeps at most MaxConcurrent times MaxQueued of them.
 	MaxQueued int
+	// Outcomes declares custom outcomes, and handlers for built-in ones, for
+	// every call on this client. Rules keep the order given here.
+	Outcomes []OutcomeRule
 }
 
 type classifyConfig struct {
@@ -180,6 +186,7 @@ type classifyConfig struct {
 	requestID  string
 	governance *GovernanceContext
 	review     *ReviewLevel
+	outcomes   [][]outcomeRule
 }
 
 // ClassifyOption customizes a single Classify call.

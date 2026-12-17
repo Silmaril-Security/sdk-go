@@ -239,11 +239,12 @@ func TestClassifyFallsBackAndRemembers(t *testing.T) {
 						t.Fatal(err)
 					}
 					want := BlockResult{
-						Action:  ActionBlock,
-						Source:  SourceModel,
-						Outcome: HarmfulOutcomeSecretExposure,
-						ModelID: modelRelease,
-						Mode:    ModeShadow,
+						Action:   ActionBlock,
+						Source:   SourceModel,
+						Outcome:  HarmfulOutcomeSecretExposure,
+						Outcomes: TriggeredOutcomes(HarmfulOutcomeSecretExposure),
+						ModelID:  modelRelease,
+						Mode:     ModeShadow,
 					}
 					if got := results[len(results)-1]; got != want {
 						t.Fatalf("adapted result = %+v, want %+v", got, want)
