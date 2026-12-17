@@ -473,11 +473,15 @@ status, and for a refusal also the first 300 characters of the response
 body, which carries the deployment's detail, as in the Python and TypeScript
 SDKs. The whole body stays in `Err`.
 
-A deployment that rate-limits admits 30 distinct sets of custom outcomes per
-organization or API key per minute; a set sent again within the minute does
-not count twice. Past that it answers 429 with `Retry-After`; once the SDK's
-retries run out the call returns an `*firewall.APIError`. Keep rule sets stable
-instead of building prompts per request.
+While a deployment rate-limits, each of its runtime tasks admits 30 distinct
+sets of custom outcomes per organization (or per API key without one) and
+traffic class per minute. A set is its slugs and prompts in any order, one
+sent again within the minute does not count twice, and tasks do not share the
+count. Past that the task answers 429 with `Retry-After`. The SDK waits out
+`Retry-After`, up to a minute here, and retries; once the retries run out the
+check fails with an `*firewall.APIError`. Keep rule sets stable instead of
+building prompts per request: rules limited to hooks, and rules added per
+call, each make a different set.
 
 ## Decisions
 
@@ -502,7 +506,9 @@ on an allow, on a block that came from a governance policy, and on a block the
 Firewall reached without that assessment. `Source`, `Confidence`, `Severity`,
 `ModelID`, and, for `Classify`, `Outcome` and `Outcomes` are evidence: the SDK
 returns them as the runtime sent them, including values it does not know, and
-never enforces on them. `Protect` runs outcome handlers on `Outcome` and
+never enforces on them. The exception: when a call without custom outcomes
+gets an `outcomes` field it cannot use, it drops `Outcome` with it, so the
+block stands. `Protect` runs outcome handlers on `Outcome` and
 `Outcomes`, and a handler can turn a block into a pass; see
 [Custom Outcomes](#custom-outcomes). A response
 without one result per input, or with a result whose `action` is missing or not
