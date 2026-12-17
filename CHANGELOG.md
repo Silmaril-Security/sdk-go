@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.1.1
+
+- Use the published v1.1.0 pin in the README so the outcomes option examples compile.
+
 ## v1.1.0
 
 - Add custom outcomes (Classify contract 2.1.0). Rules are set with
