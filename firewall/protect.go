@@ -32,7 +32,8 @@ import (
 // without a handler blocks at its place. The operation keeps running while
 // they do; a handler that does not continue,
 // or that fails, cancels the operation's context the same way a block does.
-// A handler's panic is raised again on the caller's goroutine.
+// A handler's panic is raised again on the caller's goroutine. A handler's
+// context derives from ctx and ends when Protect returns.
 //
 // Use Protect only for an operation whose effect can be discarded. Classify
 // the arguments of a tool that writes with Classify before running it.
@@ -219,7 +220,7 @@ func ProtectWithOutput[T any](
 	if checked.err != nil {
 		return zero, checked.err
 	}
-	return enforceOutcomes(ctx, outputRules, outcomeEvent(checked.result, generatedText, generated), cancel,
+	return enforceOutcomes(handlersCtx, outputRules, outcomeEvent(checked.result, generatedText, generated), cancel,
 		func(context.Context) (T, error) { return result, nil })
 }
 

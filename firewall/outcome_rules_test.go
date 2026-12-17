@@ -1861,6 +1861,28 @@ func TestAnOperationPanicEndsTheContextOfHandlersStillRunning(t *testing.T) {
 	}
 }
 
+func TestAHandlersContextEndsWhenProtectReturns(t *testing.T) {
+	_, url := newOutcomeRuntime(t, always(triggeredReply("scraping")))
+	var seen []context.Context
+	record := func(ctx context.Context, _ *OutcomeContext, next ProtectNextFunc[string]) (string, error) {
+		seen = append(seen, ctx)
+		return next(ctx)
+	}
+	fw := newOutcomeFirewall(t, url, Options{})
+
+	got, err := ProtectWithOutput(context.Background(), fw, "event", answer, func(result string) string { return result },
+		WithOutcomes([]ProtectRule[string]{{Slug: "scraping", Prompt: scrapingPrompt, Handler: record}}))
+
+	if err != nil || got != "answer" || len(seen) != 2 {
+		t.Fatalf("ProtectWithOutput = %q, %v after %d handler runs, want the answer after the input and output handlers", got, err, len(seen))
+	}
+	for i, ctx := range seen {
+		if ctx.Err() == nil {
+			t.Fatalf("handler %d's context is still live after ProtectWithOutput returned", i)
+		}
+	}
+}
+
 func TestATypedRuleOfAnotherResultTypeIsRefusedOnlyWhereItCouldRun(t *testing.T) {
 	_, url := newOutcomeRuntime(t, always(allowedReply()))
 	outputOnly := WithOutcomes([]ProtectRule[int]{{
