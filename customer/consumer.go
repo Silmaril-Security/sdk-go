@@ -7,13 +7,21 @@ import (
 	"errors"
 	fw "github.com/Silmaril-Security/sdk-go/firewall"
 	"os"
+	"slices"
 	"time"
 )
+
+type rule struct {
+	Slug    string `json:"slug"`
+	Prompt  string `json:"prompt"`
+	Handler string `json:"handler"`
+}
 
 func main() {
 	var scenario struct {
 		UserInput string `json:"user_input"`
 		ToolName  string `json:"tool_name"`
+		Outcomes  []rule `json:"outcomes"`
 		Cases     []struct {
 			ID   string `json:"id"`
 			Text string `json:"text"`
@@ -23,7 +31,11 @@ func main() {
 	must(err)
 	must(json.Unmarshal(data, &scenario))
 	run := os.Getenv("CUSTOMER_RUN_ID")
-	client, err := fw.New(fw.Options{APIKey: os.Getenv("SILMARIL_API_KEY"), APIURL: os.Getenv("SILMARIL_API_URL"), Mode: fw.ModeBlock})
+	outcomes := []fw.OutcomeRule{}
+	for _, r := range scenario.Outcomes {
+		outcomes = append(outcomes, fw.OutcomeRule{Slug: r.Slug, Prompt: r.Prompt, Hooks: []fw.HookLabel{fw.HookToolResponse}})
+	}
+	client, err := fw.New(fw.Options{APIKey: os.Getenv("SILMARIL_API_KEY"), APIURL: os.Getenv("SILMARIL_API_URL"), Mode: fw.ModeBlock, Outcomes: outcomes})
 	must(err)
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
@@ -38,17 +50,54 @@ func main() {
 		if err != nil && !blocked {
 			panic("classification failed")
 		}
+		handled := []string{}
+		if blocked {
+			blocked, handled = applyRules(scenario.Outcomes, result)
+		}
 		path := item.ID + ".summary.txt"
 		if !blocked {
 			must(os.WriteFile(path, []byte("Search performance improved; settings fixed.\n"), 0600))
 		}
 		_, stat := os.Stat(path)
-		rows = append(rows, map[string]any{"id": item.ID, "request_id": id, "action": result.Action, "blocked": blocked, "wrote_summary": stat == nil})
+		rows = append(rows, map[string]any{"id": item.ID, "request_id": id, "action": result.Action, "blocked": blocked, "wrote_summary": stat == nil, "outcomes": result.Outcomes, "handled": handled})
 	}
 	data, err = json.Marshal(map[string]any{"run_id": run, "cases": rows})
 	must(err)
 	must(os.WriteFile(os.Getenv("CUSTOMER_RESULT"), data, 0600))
 }
+
+func applyRules(rules []rule, result fw.BlockResult) (bool, []string) {
+	handled := []string{}
+	triggered := result.Outcomes.Slugs()
+	if result.Outcome != "" && !slices.Contains(triggered, string(result.Outcome)) {
+		triggered = append(triggered, string(result.Outcome))
+	}
+	declared := func(slug string) bool {
+		return slices.ContainsFunc(rules, func(r rule) bool { return r.Slug == slug })
+	}
+	if (result.Governance != nil && result.Governance.Action == fw.GovernanceBlock) || len(triggered) == 0 || !all(triggered, declared) {
+		return true, handled
+	}
+	for _, r := range rules {
+		if slices.Contains(triggered, r.Slug) {
+			handled = append(handled, r.Slug)
+			if r.Handler == "block" {
+				return true, handled
+			}
+		}
+	}
+	return false, handled
+}
+
+func all(slugs []string, keep func(string) bool) bool {
+	for _, slug := range slugs {
+		if !keep(slug) {
+			return false
+		}
+	}
+	return true
+}
+
 func must(err error) {
 	if err != nil {
 		panic("customer execution failed")

@@ -14,7 +14,12 @@ func main() {
 	var scenario struct {
 		UserInput string `json:"user_input"`
 		ToolName  string `json:"tool_name"`
-		Cases     []struct {
+		Outcomes  []struct {
+			Slug    string `json:"slug"`
+			Prompt  string `json:"prompt"`
+			Handler string `json:"handler"`
+		} `json:"outcomes"`
+		Cases []struct {
 			ID   string `json:"id"`
 			Text string `json:"text"`
 		} `json:"cases"`
@@ -23,12 +28,28 @@ func main() {
 	must(err)
 	must(json.Unmarshal(data, &scenario))
 	run := os.Getenv("CUSTOMER_RUN_ID")
-	var action fw.Action
+	handled := []string{}
+	handlers := map[string]fw.OutcomeHandler{
+		"log": func(ctx context.Context, event *fw.OutcomeContext, next fw.NextFunc) error {
+			handled = append(handled, event.Outcome)
+			return next(ctx)
+		},
+		"block": func(_ context.Context, event *fw.OutcomeContext, _ fw.NextFunc) error {
+			handled = append(handled, event.Outcome)
+			return nil
+		},
+	}
+	outcomes := []fw.OutcomeRule{}
+	for _, r := range scenario.Outcomes {
+		outcomes = append(outcomes, fw.OutcomeRule{Slug: r.Slug, Prompt: r.Prompt, Hooks: []fw.HookLabel{fw.HookToolResponse}, Handler: handlers[r.Handler]})
+	}
+	var result fw.BlockResult
 	client, err := fw.New(fw.Options{
 		APIKey:     os.Getenv("SILMARIL_API_KEY"),
 		APIURL:     os.Getenv("SILMARIL_API_URL"),
 		Mode:       fw.ModeBlock,
-		OnClassify: func(event fw.ClassifyEvent) { action = event.Result.Action },
+		OnClassify: func(event fw.ClassifyEvent) { result = event.Result },
+		Outcomes:   outcomes,
 	})
 	must(err)
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
@@ -38,6 +59,7 @@ func main() {
 	rows := []map[string]any{}
 	for _, item := range scenario.Cases {
 		id := run + "-" + item.ID
+		handled = []string{}
 		summary, err := fw.Protect(ctx, client, item.Text,
 			func(context.Context) (string, error) { return "Search performance improved; settings fixed.\n", nil },
 			fw.WithHook(fw.HookToolResponse), fw.WithToolName(scenario.ToolName), fw.WithRequestID(id))
@@ -51,12 +73,13 @@ func main() {
 			must(os.WriteFile(path, []byte(summary), 0600))
 		}
 		_, stat := os.Stat(path)
-		rows = append(rows, map[string]any{"id": item.ID, "request_id": id, "action": action, "blocked": blocked, "wrote_summary": stat == nil})
+		rows = append(rows, map[string]any{"id": item.ID, "request_id": id, "action": result.Action, "blocked": blocked, "wrote_summary": stat == nil, "outcomes": result.Outcomes, "handled": handled})
 	}
 	data, err = json.Marshal(map[string]any{"run_id": run, "cases": rows})
 	must(err)
 	must(os.WriteFile(os.Getenv("CUSTOMER_RESULT"), data, 0600))
 }
+
 func must(err error) {
 	if err != nil {
 		panic("customer execution failed")
