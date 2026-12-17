@@ -69,6 +69,9 @@ func main() {
 func applyRules(rules []rule, result fw.BlockResult) (bool, []string) {
 	handled := []string{}
 	triggered := result.Outcomes.Slugs()
+	if result.Outcome != "" && !slices.Contains(triggered, string(result.Outcome)) {
+		triggered = append(triggered, string(result.Outcome))
+	}
 	declared := func(slug string) bool {
 		return slices.ContainsFunc(rules, func(r rule) bool { return r.Slug == slug })
 	}
