@@ -21,6 +21,8 @@ type contractCase struct {
 	Adapted json.RawMessage `json:"adapted"`
 }
 
+// Fixtures come from SilmarilFirewall at 68a78a71474a1a2b5e6eb07625f9622a67c0cdf4.
+// These tests qualify the response fields surfaced by SDK 1.0.
 func readContractFile(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile("testdata/" + name)
@@ -46,7 +48,13 @@ func contractDecisions(t *testing.T, body json.RawMessage) ([]BlockResult, *Revi
 	t.Helper()
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
-	var wire wireResponse
+	var wire struct {
+		Results []struct {
+			wireDecision
+			Outcomes json.RawMessage `json:"outcomes"`
+		} `json:"results"`
+		Review any `json:"review,omitempty"`
+	}
 	if err := decoder.Decode(&wire); err != nil {
 		t.Fatal(err)
 	}

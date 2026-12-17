@@ -48,9 +48,17 @@ def main(base, candidate):
         return
     if diff.returncode != 1:
         diff.check_returncode()
-    if version_at(candidate) <= version_at(base):
+    version = version_at(candidate)
+    if version <= version_at(base):
         raise SystemExit(f"Package inputs changed. Increase the version in {MANIFEST} in this PR.")
-    print("Package version increased.")
+    # Use the same notes check that runs before release tagging.
+    notes = subprocess.run(
+        ["bash", "scripts/extract-release-notes.sh", f"v{version}", candidate],
+        stdout=subprocess.DEVNULL,
+    )
+    if notes.returncode:
+        raise SystemExit(notes.returncode)
+    print("Package version increased and release notes are present.")
 
 
 if __name__ == "__main__":

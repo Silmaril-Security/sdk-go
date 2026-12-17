@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.0.8
+
+- Qualify existing SDK response fields against the producer's classify 2.1 fixtures.
+
 ## v1.0.7
 
 - Point the installation guide and package links at the first release with
