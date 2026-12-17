@@ -439,8 +439,8 @@ replace the block `next` returns.
   also when the handler ran inside a `next` called on another goroutine; that
   `next` returns an error. When a handler panics after a `next` it started has
   also panicked, the handler's own panic is raised. When the operation panics
-  while handlers run, `Protect` waits for them and raises the operation's
-  panic.
+  while handlers run, `Protect` cancels the handlers' context, waits for them,
+  and raises the operation's panic.
 - A handler of the input check that exits its goroutine, for example through
   `t.FailNow`, ends the call with an error once a `next` it started has
   returned. Handlers of `ProtectWithOutput`'s output check run on the goroutine

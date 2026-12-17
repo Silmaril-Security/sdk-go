@@ -1830,6 +1830,37 @@ func TestAnOperationThatPanicsWhileHandlersRunWaitsForThem(t *testing.T) {
 	}
 }
 
+func TestAnOperationPanicEndsTheContextOfHandlersStillRunning(t *testing.T) {
+	_, url := newOutcomeRuntime(t, always(triggeredReply("scraping")))
+	entered := make(chan struct{})
+	fw := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{{
+		Slug: "scraping", Prompt: scrapingPrompt,
+		Handler: func(ctx context.Context, _ *OutcomeContext, _ NextFunc) error {
+			close(entered)
+			<-ctx.Done()
+			return context.Cause(ctx)
+		},
+	}}})
+	recovered := make(chan any, 1)
+
+	go func() {
+		defer func() { recovered <- recover() }()
+		_, _ = Protect(context.Background(), fw, "event", func(context.Context) (string, error) {
+			<-entered
+			panic("operation failed")
+		})
+	}()
+
+	select {
+	case got := <-recovered:
+		if got != "operation failed" {
+			t.Fatalf("recovered %v, want the operation's panic", got)
+		}
+	case <-time.After(protectWait):
+		t.Fatal("Protect kept waiting for a handler whose context the operation's panic should have ended")
+	}
+}
+
 func TestATypedRuleOfAnotherResultTypeIsRefusedOnlyWhereItCouldRun(t *testing.T) {
 	_, url := newOutcomeRuntime(t, always(allowedReply()))
 	outputOnly := WithOutcomes([]ProtectRule[int]{{

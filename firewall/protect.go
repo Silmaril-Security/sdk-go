@@ -111,6 +111,8 @@ func ProtectWithOutput[T any](
 
 	operationCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
+	handlersCtx, stopHandlers := context.WithCancelCause(ctx)
+	defer stopHandlers(nil)
 	verdictOf := func(text string, cfg classifyConfig) *verdict {
 		return f.pending.submit(ctx, conversation, false, func(ctx context.Context) (BlockResult, error) {
 			event, err := f.classified(ctx, text, cfg)
@@ -154,7 +156,7 @@ func ProtectWithOutput[T any](
 			return
 		}
 		enforcing = true
-		result, resultErr = enforceOutcomes(ctx, inputRules, outcomeEvent(pending.result, text, input), cancel,
+		result, resultErr = enforceOutcomes(handlersCtx, inputRules, outcomeEvent(pending.result, text, input), cancel,
 			func(ctx context.Context) (T, error) {
 				select {
 				case <-operated:
@@ -184,6 +186,7 @@ func ProtectWithOutput[T any](
 			close(operated)
 			if verdictTaken {
 				cancel(errOperationDidNotReturn)
+				stopHandlers(errOperationDidNotReturn)
 				<-decided
 			}
 		}()
