@@ -441,9 +441,10 @@ replace the block `next` returns.
   also panicked, the handler's own panic is raised. When the operation panics
   or exits its goroutine while handlers run, `Protect` cancels the handlers'
   context, waits for them, and raises the operation's panic or exits.
-- A handler's context derives from the one passed to `Protect` and ends when
-  `Protect` returns, so work a handler starts to outlive the call needs its own
-  context.
+- The context `Protect` gives the first handler derives from the one passed to
+  `Protect` and ends when `Protect` returns, so work a handler starts to
+  outlive the call needs its own context. A later handler gets the context the
+  one before it passed to `next`.
 - A handler of the input check that exits its goroutine, for example through
   `t.FailNow`, ends the call with an error once a `next` it started has
   returned. Handlers of `ProtectWithOutput`'s output check run on the goroutine

@@ -32,8 +32,9 @@ import (
 // without a handler blocks at its place. The operation keeps running while
 // they do; a handler that does not continue,
 // or that fails, cancels the operation's context the same way a block does.
-// A handler's panic is raised again on the caller's goroutine. A handler's
-// context derives from ctx and ends when Protect returns.
+// A handler's panic is raised again on the caller's goroutine. The context
+// Protect gives the first handler derives from ctx and ends when Protect
+// returns; a later handler gets the context the one before passed to next.
 //
 // Use Protect only for an operation whose effect can be discarded. Classify
 // the arguments of a tool that writes with Classify before running it.

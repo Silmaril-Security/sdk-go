@@ -19,8 +19,9 @@
   failure reaches the handlers through `next`. A handler's panic is raised
   again on the caller's goroutine, also from a `next` called on another
   goroutine, and an operation's panic no longer leaves a goroutine behind.
-  A handler's context derives from the caller's and ends when `Protect`
-  returns; an operation that panics or exits its goroutine cancels it first.
+  The context `Protect` gives the first handler derives from the caller's and
+  ends when `Protect` returns; an operation that panics or exits its goroutine
+  cancels it first.
 - Add `OutcomesCompatibilityError`, returned when custom outcomes were sent and
   the deployment did not evaluate them: version 2 answered 404 or 405, or 403
   with API Gateway's missing-route answer, refused them with a 422 whose

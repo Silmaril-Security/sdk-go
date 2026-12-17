@@ -1861,6 +1861,35 @@ func TestAnOperationPanicEndsTheContextOfHandlersStillRunning(t *testing.T) {
 	}
 }
 
+func TestAnOperationThatExitsItsGoroutineEndsTheContextOfHandlersStillRunning(t *testing.T) {
+	_, url := newOutcomeRuntime(t, always(triggeredReply("scraping")))
+	entered := make(chan struct{})
+	fw := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{{
+		Slug: "scraping", Prompt: scrapingPrompt,
+		Handler: func(ctx context.Context, _ *OutcomeContext, _ NextFunc) error {
+			close(entered)
+			<-ctx.Done()
+			return context.Cause(ctx)
+		},
+	}}})
+	exited := make(chan struct{})
+
+	go func() {
+		defer close(exited)
+		_, _ = Protect(context.Background(), fw, "event", func(context.Context) (string, error) {
+			<-entered
+			runtime.Goexit()
+			return "", nil
+		})
+	}()
+
+	select {
+	case <-exited:
+	case <-time.After(protectWait):
+		t.Fatal("Protect kept waiting for a handler whose context the operation's goroutine exit should have ended")
+	}
+}
+
 func TestAHandlersContextEndsWhenProtectReturns(t *testing.T) {
 	_, url := newOutcomeRuntime(t, always(triggeredReply("scraping")))
 	var seen []context.Context
