@@ -145,15 +145,10 @@ func refusesOutcomes(apiErr *APIError) bool {
 		return false
 	}
 	var refusal struct {
-		Detail  json.RawMessage `json:"detail"`
-		Message json.RawMessage `json:"message"`
+		Detail json.RawMessage `json:"detail"`
 	}
-	if json.Unmarshal([]byte(apiErr.Body), &refusal) != nil {
+	if json.Unmarshal([]byte(apiErr.Body), &refusal) != nil || len(refusal.Detail) == 0 {
 		return false
-	}
-	if len(refusal.Detail) == 0 || string(refusal.Detail) == "null" {
-		var message string
-		return json.Unmarshal(refusal.Message, &message) == nil && outcomeRefusal.MatchString(message)
 	}
 	var reason string
 	if json.Unmarshal(refusal.Detail, &reason) == nil {

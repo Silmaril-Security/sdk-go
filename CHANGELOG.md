@@ -6,10 +6,11 @@
   `Options.Outcomes` on the client or `WithOutcomes` on a call, are sent as a
   flat `{slug: prompt}` object in declaration order, and every triggered
   outcome is returned in `BlockResult.Outcomes`.
-- Add outcome handlers. In Block mode an outcome without a handler, declared
-  or not, blocks before any handler runs. Otherwise `Protect` runs each triggered
+- Add outcome handlers. In Block mode a triggered outcome no rule declares
+  blocks before any handler runs. Otherwise `Protect` runs each triggered
   outcome's handler, rules without a prompt (built-in outcomes) first and then
-  custom outcomes, each as declared. A client handler continues with `next` or keeps
+  custom outcomes, each as declared; a rule without a handler blocks at its
+  place. A client handler continues with `next` or keeps
   the block; a `ProtectHandler[T]` can also return a value that replaces the
   operation's result. A handler that fails cancels the operation before
   `Protect` waits for a `next` it left running.
@@ -21,9 +22,11 @@
 - Add `OutcomesCompatibilityError`, returned when custom outcomes were sent and
   the deployment did not evaluate them: version 2 answered 404 or 405, or 403
   with API Gateway's missing-route answer, refused them with a 422 whose
-  `detail`, or `message` when there is no `detail`, contains the word
-  `outcome` or `outcomes` in any case or whose `loc` names `outcomes`, or
-  answered without them. Any other 403 stays an
+  `detail` contains the word `outcome` or `outcomes` in any case or whose
+  `loc` names `outcomes`, or answered without them or with an `outcomes` field
+  that is not a list of slugs or null. A call without outcomes ignores such a
+  field and the response's `Outcome` with it, so the block stands. Any other
+  403 stays an
   `APIError`. A call with outcomes never falls back to version 1. Add
   `FirewallMiddlewareError`, returned for a `WithOutcomes` rule whose handler
   is of another result type where the rule applies in Block mode. `Flush`

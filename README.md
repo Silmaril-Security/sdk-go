@@ -402,12 +402,13 @@ writes.
 ### Handlers
 
 The triggered outcomes are those in `BlockResult.Outcomes` and
-`BlockResult.Outcome`. In Block mode, an outcome without a handler, declared or
-not, blocks the call before any handler runs: a custom outcome declared with
-only a prompt, or a built-in outcome without a rule. Otherwise `Protect` runs
-each triggered outcome's handler: rules without a prompt first, then custom
-outcomes, each in the order you declared them, whatever order the verdict
-lists them in.
+`BlockResult.Outcome`. In Block mode, a triggered outcome no rule declares,
+such as a built-in outcome without a rule, blocks the call before any handler
+runs. Otherwise `Protect` runs each triggered outcome's handler: rules without
+a prompt first, then custom outcomes, each in the order you declared them,
+whatever order the verdict lists them in. A rule without a handler blocks at
+its place, so an earlier `ProtectHandler[T]` can return a value first or
+replace the block `next` returns.
 
 - An `OutcomeHandler` on the client returns `next(ctx)` to continue to the
   next triggered outcome and finally the operation. Returning `nil` without
@@ -454,10 +455,11 @@ any handler runs.
 When a call sends custom outcomes and version 2 of the classify API answers
 404 or 405, or 403 with API Gateway's missing-route answer
 (`{"message": "Missing Authentication Token"}`), or the deployment answers
-without evaluating them, or refuses them with a 422 (a `detail` text, or a
-`message` when there is no `detail`, that contains the word `outcome` or
-`outcomes` in any case, or a validation error whose `loc` names `outcomes`),
-the call returns
+without evaluating them, or answers with an `outcomes` field that is not a
+list of slugs or null, or refuses them with a 422 (a `detail` text that
+contains the word `outcome` or `outcomes` in any case, or a validation error
+whose `loc` names `outcomes`; any other error is returned as it is), the call
+returns
 `*firewall.OutcomesCompatibilityError` instead of treating the answer as a
 pass. Its `Err` holds the API error. Any other 403, such as a revoked API key,
 is the usual `*firewall.APIError`. A call with outcomes never falls back to

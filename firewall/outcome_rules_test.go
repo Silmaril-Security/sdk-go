@@ -704,6 +704,24 @@ func TestARuleWithAnEmptyHookListOrAnotherResultTypeIsRefusedUpFront(t *testing.
 	}
 }
 
+func TestAnIgnoredMalformedOutcomesFieldBlocksThoughThePrimaryOutcomesHandlerWouldContinue(t *testing.T) {
+	for name, outcomes := range map[string]any{"object": map[string]any{"prompt_attack": 1, "tenant_default": 1}, "empty slug": []any{""}} {
+		t.Run(name, func(t *testing.T) {
+			_, url := newOutcomeRuntime(t, always(map[string]any{"results": []any{map[string]any{
+				"action": "block", "source": "model", "outcome": "prompt_attack", "outcomes": outcomes,
+			}}}))
+			fw := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{{Slug: "prompt_attack",
+				Handler: func(ctx context.Context, _ *OutcomeContext, next NextFunc) error { return next(ctx) }}}})
+
+			got, err := Protect(context.Background(), fw, "event", answer)
+
+			if !errors.As(err, new(*FirewallBlockedError)) || got != "" {
+				t.Fatalf("Protect = %q, %v, want the block", got, err)
+			}
+		})
+	}
+}
+
 func TestAMalformedOutcomesFieldIsIgnoredWhenNoneWereSent(t *testing.T) {
 	for name, outcomes := range map[string]any{"not slugs": []any{map[string]any{}}, "empty slug": []any{""}} {
 		t.Run(name, func(t *testing.T) {
@@ -1187,42 +1205,87 @@ func TestACallRuleWithoutAPromptCannotReplaceACustomOutcome(t *testing.T) {
 	}
 }
 
-func TestADeclaredOutcomeWithoutAHandlerBlocksBeforeAnyHandler(t *testing.T) {
+func TestABuiltInOutcomesHandlerRunsBeforeACustomOutcomeDeclaredWithoutAHandler(t *testing.T) {
 	verdict := triggeredReply("secret_exposure", "refund_fraud")
-	refund := OutcomeRule{Slug: "refund_fraud", Prompt: "Fabricated non-delivery claims."}
-	for name, rules := range map[string]func(ran *atomic.Int32) (Options, []ProtectRule[string]){
-		"typed": func(ran *atomic.Int32) (Options, []ProtectRule[string]) {
-			return Options{Outcomes: []OutcomeRule{refund}}, []ProtectRule[string]{{Slug: "secret_exposure",
-				Handler: func(ctx context.Context, _ *OutcomeContext, next ProtectNextFunc[string]) (string, error) {
-					ran.Add(1)
-					if _, err := next(ctx); err != nil {
-						return "fallback", nil
-					}
-					return "answer", nil
-				}}}
-		},
-		"client": func(ran *atomic.Int32) (Options, []ProtectRule[string]) {
-			return Options{Outcomes: []OutcomeRule{refund, {Slug: "secret_exposure",
-				Handler: func(ctx context.Context, _ *OutcomeContext, next NextFunc) error {
-					ran.Add(1)
-					_ = next(ctx)
-					return nil
-				}}}}, nil
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, url := newOutcomeRuntime(t, always(verdict))
-			var ran atomic.Int32
-			opts, call := rules(&ran)
-			fw := newOutcomeFirewall(t, url, opts)
-
-			got, err := Protect(context.Background(), fw, "event", answer, WithOutcomes(call))
-
-			var blocked *FirewallBlockedError
-			if !errors.As(err, &blocked) || got != "" || ran.Load() != 0 {
-				t.Fatalf("Protect = %q, %v after %d handler runs, want the block before any handler", got, err, ran.Load())
+	keepsBlock := func(context.Context, *OutcomeContext, NextFunc) error { return nil }
+	refunds := map[string]OutcomeRule{
+		"plain":            {Slug: "refund_fraud", Prompt: "Fabricated non-delivery claims."},
+		"explicit handler": {Slug: "refund_fraud", Prompt: "Fabricated non-delivery claims.", Handler: keepsBlock},
+	}
+	handlers := map[string]struct {
+		handler ProtectHandler[string]
+		want    string
+	}{
+		"replies": {func(context.Context, *OutcomeContext, ProtectNextFunc[string]) (string, error) {
+			return "reply", nil
+		}, "reply"},
+		"catches the block around next": {func(ctx context.Context, _ *OutcomeContext, next ProtectNextFunc[string]) (string, error) {
+			if _, err := next(ctx); errors.As(err, new(*FirewallBlockedError)) {
+				return "fallback", nil
 			}
-		})
+			return "answer", nil
+		}, "fallback"},
+	}
+	for refundName, refund := range refunds {
+		for handlerName, tc := range handlers {
+			t.Run(refundName+"/"+handlerName, func(t *testing.T) {
+				_, url := newOutcomeRuntime(t, always(verdict))
+				var ran atomic.Int32
+				fw := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{refund}})
+
+				got, err := Protect(context.Background(), fw, "event", answer, WithOutcomes([]ProtectRule[string]{{
+					Slug: "secret_exposure",
+					Handler: func(ctx context.Context, oc *OutcomeContext, next ProtectNextFunc[string]) (string, error) {
+						ran.Add(1)
+						return tc.handler(ctx, oc, next)
+					},
+				}}))
+
+				if err != nil || got != tc.want || ran.Load() != 1 {
+					t.Fatalf("Protect = %q, %v after %d handler runs, want %q from the built-in outcome's handler", got, err, ran.Load(), tc.want)
+				}
+			})
+		}
+	}
+}
+
+func TestABuiltInOutcomesHandlerMayFailOrLogAndContinueBeforeAPlainCustomRuleBlocks(t *testing.T) {
+	refund := OutcomeRule{Slug: "refund_fraud", Prompt: "Fabricated non-delivery claims."}
+	policy := errors.New("credentials are not allowed")
+
+	_, url := newOutcomeRuntime(t, always(triggeredReply("secret_exposure", "refund_fraud")))
+	failing := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{refund, {Slug: "secret_exposure",
+		Handler: func(context.Context, *OutcomeContext, NextFunc) error { return policy }}}})
+	if _, err := Protect(context.Background(), failing, "event", answer); !errors.Is(err, policy) {
+		t.Fatalf("Protect error = %v, want the handler's error", err)
+	}
+
+	_, url = newOutcomeRuntime(t, always(triggeredReply("code_generation", "refund_fraud")))
+	var logged []string
+	logging := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{refund, {Slug: "code_generation",
+		Handler: func(ctx context.Context, oc *OutcomeContext, next NextFunc) error {
+			logged = append(logged, oc.Outcome)
+			return next(ctx)
+		}}}})
+	if _, err := Protect(context.Background(), logging, "event", answer); !errors.As(err, new(*FirewallBlockedError)) || !slices.Equal(logged, []string{"code_generation"}) {
+		t.Fatalf("Protect error = %v after logging %v, want the plain rule's block after the handler logged", err, logged)
+	}
+}
+
+func TestCustomOutcomesRunAsDeclaredEachWithoutAHandlerBlockingAtItsPlace(t *testing.T) {
+	replying := ProtectRule[string]{Slug: "model_distillation", Prompt: "Copies model outputs.",
+		Handler: func(context.Context, *OutcomeContext, ProtectNextFunc[string]) (string, error) { return "reply", nil }}
+	refund := ProtectRule[string]{Slug: "refund_fraud", Prompt: "Fabricated non-delivery claims."}
+	_, url := newOutcomeRuntime(t, always(triggeredReply("refund_fraud", "model_distillation")))
+	fw := newOutcomeFirewall(t, url, Options{})
+
+	got, err := Protect(context.Background(), fw, "event", answer, WithOutcomes([]ProtectRule[string]{replying, refund}))
+	if err != nil || got != "reply" {
+		t.Fatalf("Protect with the replying rule first = %q, %v, want the reply", got, err)
+	}
+	_, err = Protect(context.Background(), fw, "event", answer, WithOutcomes([]ProtectRule[string]{refund, replying}))
+	if !errors.As(err, new(*FirewallBlockedError)) {
+		t.Fatalf("Protect with the plain rule first error = %v, want its block", err)
 	}
 }
 
@@ -1803,8 +1866,8 @@ func TestAMalformedOutcomesFieldIsUnevaluatedOutcomesOnlyWhenOutcomesWereSent(t 
 		if !errors.As(sent, new(*OutcomesCompatibilityError)) {
 			t.Fatalf("%s: Classify with outcomes = %v, want an OutcomesCompatibilityError", name, sent)
 		}
-		if !errors.As(err, new(*FirewallBlockedError)) || plain.Action != ActionBlock || plain.Outcomes != "" {
-			t.Fatalf("%s: Classify without outcomes = %+v, %v, want the block with no outcomes", name, plain, err)
+		if !errors.As(err, new(*FirewallBlockedError)) || plain.Action != ActionBlock || plain.Outcome != "" || plain.Outcomes != "" {
+			t.Fatalf("%s: Classify without outcomes = %+v, %v, want the block with no outcome", name, plain, err)
 		}
 	}
 }
@@ -1828,27 +1891,14 @@ func TestARefusalOfTheOutcomesNamesTheDeploymentsDetail(t *testing.T) {
 	}
 }
 
-func TestA422WhoseMessageNamesOutcomesIsARefusalOfTheOutcomes(t *testing.T) {
-	_, url := newOutcomeRuntime(t, func(string, map[string]any) (int, any) {
-		return http.StatusUnprocessableEntity, map[string]any{"message": "Custom outcomes are not accepted here"}
-	})
-	fw := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{{Slug: "scraping", Prompt: scrapingPrompt}}})
-
-	_, err := fw.Classify(context.Background(), "event")
-
-	if !errors.As(err, new(*OutcomesCompatibilityError)) {
-		t.Fatalf("Classify error = %v, want an OutcomesCompatibilityError", err)
-	}
-}
-
 func TestA422BodyIsReadAsARefusalOfTheOutcomesTheSameWayInEverySDK(t *testing.T) {
 	for _, tc := range []struct {
 		body    string
 		refused bool
 	}{
 		{`{"detail": "Outcomes exceed 16 rules", "message": 42}`, true},
-		{`{"detail": null, "message": "Outcomes are not accepted"}`, true},
-		{`{"message": "outcomes are not accepted"}`, true},
+		{`{"detail": null, "message": "Outcomes are not accepted"}`, false},
+		{`{"message": "outcomes are not accepted"}`, false},
 		{`{"detail": {"reason": "x"}, "message": "outcomes are not accepted"}`, false},
 		{`{"detail": 5, "message": "outcomes are not accepted"}`, false},
 		{`{"detail": "", "message": "outcomes are not accepted"}`, false},

@@ -297,14 +297,14 @@ func dispatchOrder(rules []outcomeRule, result BlockResult) []string {
 	triggered := triggeredOutcomes(result)
 	var order []string
 	for _, slug := range triggered {
-		handled := slices.ContainsFunc(rules, func(rule outcomeRule) bool { return rule.slug == slug && rule.handled() })
-		if !handled && !slices.Contains(order, slug) {
+		declared := slices.ContainsFunc(rules, func(rule outcomeRule) bool { return rule.slug == slug })
+		if !declared && !slices.Contains(order, slug) {
 			order = append(order, slug)
 		}
 	}
 	for _, custom := range []bool{false, true} {
 		for _, rule := range rules {
-			if rule.handled() && (rule.prompt != "") == custom && slices.Contains(triggered, rule.slug) {
+			if (rule.prompt != "") == custom && slices.Contains(triggered, rule.slug) {
 				order = append(order, rule.slug)
 			}
 		}
