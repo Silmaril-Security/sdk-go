@@ -7,7 +7,6 @@ import (
 	"errors"
 	fw "github.com/Silmaril-Security/sdk-go/firewall"
 	"os"
-	"slices"
 	"time"
 )
 
@@ -41,11 +40,13 @@ func main() {
 		},
 	}
 	outcomes := []fw.OutcomeRule{}
+	seen := map[string]bool{}
 	for _, r := range scenario.Outcomes {
 		handler, ok := handlers[r.Handler]
-		if !ok {
-			panic("scenario outcome handlers must be log or block")
+		if !ok || r.Slug == "" || r.Prompt == "" || seen[r.Slug] {
+			panic("scenario rules must be custom outcomes with unique slugs, handled by log or block")
 		}
+		seen[r.Slug] = true
 		outcomes = append(outcomes, fw.OutcomeRule{Slug: r.Slug, Prompt: r.Prompt, Hooks: []fw.HookLabel{fw.HookToolResponse}, Handler: handler})
 	}
 	var result fw.BlockResult
@@ -79,19 +80,18 @@ func main() {
 			must(os.WriteFile(path, []byte(summary), 0600))
 		}
 		_, stat := os.Stat(path)
-		rows = append(rows, map[string]any{"id": item.ID, "request_id": id, "action": result.Action, "blocked": blocked, "wrote_summary": stat == nil, "outcomes": triggered(result), "handled": handled})
+		rows = append(rows, map[string]any{"id": item.ID, "request_id": id, "action": result.Action, "blocked": blocked, "wrote_summary": stat == nil, "outcomes": reported(result), "handled": handled})
 	}
 	data, err = json.Marshal(map[string]any{"run_id": run, "cases": rows})
 	must(err)
 	must(os.WriteFile(os.Getenv("CUSTOMER_RESULT"), data, 0600))
 }
 
-func triggered(result fw.BlockResult) []string {
-	slugs := result.Outcomes.Slugs()
-	if result.Outcome != "" && !slices.Contains(slugs, string(result.Outcome)) {
-		slugs = append(slugs, string(result.Outcome))
+func reported(result fw.BlockResult) []string {
+	if result.Action == fw.ActionAllow {
+		return nil
 	}
-	return slugs
+	return result.Outcomes.Slugs()
 }
 
 func must(err error) {

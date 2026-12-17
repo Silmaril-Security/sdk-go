@@ -32,10 +32,12 @@ func main() {
 	must(json.Unmarshal(data, &scenario))
 	run := os.Getenv("CUSTOMER_RUN_ID")
 	outcomes := []fw.OutcomeRule{}
+	seen := map[string]bool{}
 	for _, r := range scenario.Outcomes {
-		if r.Prompt == "" || (r.Handler != "log" && r.Handler != "block") {
-			panic("scenario rules must be custom outcomes handled by log or block")
+		if r.Slug == "" || r.Prompt == "" || (r.Handler != "log" && r.Handler != "block") || seen[r.Slug] {
+			panic("scenario rules must be custom outcomes with unique slugs, handled by log or block")
 		}
+		seen[r.Slug] = true
 		outcomes = append(outcomes, fw.OutcomeRule{Slug: r.Slug, Prompt: r.Prompt, Hooks: []fw.HookLabel{fw.HookToolResponse}})
 	}
 	client, err := fw.New(fw.Options{APIKey: os.Getenv("SILMARIL_API_KEY"), APIURL: os.Getenv("SILMARIL_API_URL"), Mode: fw.ModeBlock, Outcomes: outcomes})
@@ -62,11 +64,18 @@ func main() {
 			must(os.WriteFile(path, []byte("Search performance improved; settings fixed.\n"), 0600))
 		}
 		_, stat := os.Stat(path)
-		rows = append(rows, map[string]any{"id": item.ID, "request_id": id, "action": result.Action, "blocked": blocked, "wrote_summary": stat == nil, "outcomes": triggered(result), "handled": handled})
+		rows = append(rows, map[string]any{"id": item.ID, "request_id": id, "action": result.Action, "blocked": blocked, "wrote_summary": stat == nil, "outcomes": reported(result), "handled": handled})
 	}
 	data, err = json.Marshal(map[string]any{"run_id": run, "cases": rows})
 	must(err)
 	must(os.WriteFile(os.Getenv("CUSTOMER_RESULT"), data, 0600))
+}
+
+func reported(result fw.BlockResult) []string {
+	if result.Action == fw.ActionAllow {
+		return nil
+	}
+	return result.Outcomes.Slugs()
 }
 
 func triggered(result fw.BlockResult) []string {
