@@ -1,5 +1,20 @@
 # Changelog
 
+## v1.2.0
+
+- Add the `decision` review level (Classify contract 2.2.0) as
+  `ReviewDecision`, accepted by `Options.Review`, `WithReview`, and
+  `WithBatchReview`. The decision model answers for every item and no threat
+  judge runs, so results have empty `Confidence` and `Severity`. The response
+  must echo `decision` like any other explicit level.
+- A call with `decision` review never falls back to `/classify`, even after
+  the client remembered a fallback. When `/v2/classify` answers it with 403,
+  404, or 405, the call returns `ReviewCompatibilityError` with `Requested`
+  set to `decision` and an empty `Acknowledged`. A call that also sends custom
+  outcomes keeps the outcomes rules, so a 404, 405, or missing-route 403 is an
+  `OutcomesCompatibilityError`.
+- Vendor the classify contract 2.2.0 checksums.
+
 ## v1.1.1
 
 - Use the published v1.1.0 pin in the README so the outcomes option examples compile.

@@ -96,9 +96,10 @@ func (f *Firewall) decide(
 		}
 		return blockResults(resp, inputs, requestedMode, review, outcomesSent)
 	}
-	if outcomesSent {
+	decision := review != nil && *review == ReviewDecision
+	if outcomesSent || decision {
 		results, err := decideAt(f.classifyURL)
-		return results, unevaluatedOutcomes(err)
+		return results, unservedOnVersion2(err, outcomesSent, decision)
 	}
 	if !f.legacyOnly.Load() {
 		results, err := decideAt(f.classifyURL)
@@ -115,15 +116,17 @@ func (f *Firewall) decide(
 	return results, nil
 }
 
-func unevaluatedOutcomes(err error) error {
+func unservedOnVersion2(err error, outcomesSent bool, decision bool) error {
 	var apiErr *APIError
 	switch {
 	case !errors.As(err, &apiErr):
 		return err
-	case missingRoute(apiErr):
+	case outcomesSent && missingRoute(apiErr):
 		return &OutcomesCompatibilityError{Reason: fmt.Sprintf("version 2 of the classify API answered HTTP %d", apiErr.Status), Err: apiErr}
-	case refusesOutcomes(apiErr):
+	case outcomesSent && refusesOutcomes(apiErr):
 		return &OutcomesCompatibilityError{Reason: "the deployment refused the request: " + leading(apiErr.Body, refusalDetailRunes), Err: apiErr}
+	case decision && predatesClassifyV2(apiErr.Status):
+		return &ReviewCompatibilityError{Requested: ReviewDecision}
 	}
 	return err
 }

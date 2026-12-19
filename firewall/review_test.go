@@ -6,9 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,10 +24,10 @@ func reviewLevelPtr(level ReviewLevel) *ReviewLevel {
 }
 
 func TestNewRejectsInvalidReview(t *testing.T) {
-	invalid := []ReviewLevel{"STANDARD", "Deep", " standard", "deep ", "other", "null"}
+	invalid := []ReviewLevel{"STANDARD", "Deep", "Decision", " standard", "deep ", "decision ", "other", "null"}
 	for _, review := range invalid {
 		_, err := New(Options{APIKey: "sk", APIURL: "https://example.com", Review: review})
-		if err == nil || !strings.Contains(err.Error(), "review must be standard or deep") {
+		if err == nil || !strings.Contains(err.Error(), "review must be standard, deep, or decision") {
 			t.Errorf("Review=%q error = %v", review, err)
 		}
 	}
@@ -38,7 +41,7 @@ func TestNewAcceptsOmittedAndValidReview(t *testing.T) {
 	if fw.review != "" {
 		t.Errorf("default review = %q, want omitted", fw.review)
 	}
-	for _, review := range []ReviewLevel{ReviewStandard, ReviewDeep} {
+	for _, review := range []ReviewLevel{ReviewStandard, ReviewDeep, ReviewDecision} {
 		fw, err := New(Options{APIKey: "sk", APIURL: "https://example.com", Review: review})
 		if err != nil {
 			t.Fatalf("Review=%q: %v", review, err)
@@ -62,11 +65,11 @@ func TestWithReviewEmptyErrorsWithoutHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = fw.Classify(context.Background(), "hi", WithReview(""))
-	if err == nil || !strings.Contains(err.Error(), `review must be standard or deep, got ""`) {
+	if err == nil || !strings.Contains(err.Error(), `review must be standard, deep, or decision, got ""`) {
 		t.Fatalf("error = %v", err)
 	}
 	_, err = fw.ClassifyBatch(context.Background(), []string{"hi"}, WithBatchReview(""))
-	if err == nil || !strings.Contains(err.Error(), `review must be standard or deep, got ""`) {
+	if err == nil || !strings.Contains(err.Error(), `review must be standard, deep, or decision, got ""`) {
 		t.Fatalf("batch error = %v", err)
 	}
 	if calls.Load() != 0 {
@@ -84,13 +87,13 @@ func TestWithReviewInvalidEnumErrorsWithoutHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, review := range []ReviewLevel{"STANDARD", "Deep", " standard", "deep\n"} {
+	for _, review := range []ReviewLevel{"STANDARD", "Deep", "DECISION", " standard", "deep\n"} {
 		_, err := fw.Classify(context.Background(), "hi", WithReview(review))
-		if err == nil || !strings.Contains(err.Error(), "review must be standard or deep") {
+		if err == nil || !strings.Contains(err.Error(), "review must be standard, deep, or decision") {
 			t.Errorf("Classify %q error = %v", review, err)
 		}
 		_, err = fw.ClassifyBatch(context.Background(), []string{"hi"}, WithBatchReview(review))
-		if err == nil || !strings.Contains(err.Error(), "review must be standard or deep") {
+		if err == nil || !strings.Contains(err.Error(), "review must be standard, deep, or decision") {
 			t.Errorf("ClassifyBatch %q error = %v", review, err)
 		}
 	}
@@ -127,7 +130,7 @@ func TestClassifyOmitsReviewByDefault(t *testing.T) {
 
 func TestClassifyExplicitReviewSingleAndBatch(t *testing.T) {
 	t.Parallel()
-	for _, review := range []ReviewLevel{ReviewStandard, ReviewDeep} {
+	for _, review := range []ReviewLevel{ReviewStandard, ReviewDeep, ReviewDecision} {
 		review := review
 		t.Run(string(review)+"/single", func(t *testing.T) {
 			var raw map[string]any
@@ -273,14 +276,17 @@ func TestClassifyBatchReviewClientDefault(t *testing.T) {
 
 func TestClassifyReviewAckMismatchAndMissingOneAttempt(t *testing.T) {
 	cases := []struct {
-		name string
-		body string
-		got  ReviewLevel
+		name      string
+		requested ReviewLevel
+		body      string
+		got       ReviewLevel
 	}{
-		{name: "missing", body: `{"results":[` + blockItem + `]}`},
-		{name: "null", body: `{"results":[` + blockItem + `],"review":null}`},
-		{name: "mismatch", body: `{"results":[` + blockItem + `],"review":"standard"}`, got: ReviewStandard},
-		{name: "metadata-only", body: `{"results":[` + blockItem + `],"metadata":{"review":"deep"}}`},
+		{name: "missing", requested: ReviewDeep, body: `{"results":[` + blockItem + `]}`},
+		{name: "null", requested: ReviewDeep, body: `{"results":[` + blockItem + `],"review":null}`},
+		{name: "mismatch", requested: ReviewDeep, body: `{"results":[` + blockItem + `],"review":"standard"}`, got: ReviewStandard},
+		{name: "metadata-only", requested: ReviewDeep, body: `{"results":[` + blockItem + `],"metadata":{"review":"deep"}}`},
+		{name: "decision-missing", requested: ReviewDecision, body: `{"results":[` + blockItem + `]}`},
+		{name: "decision-mismatch", requested: ReviewDecision, body: `{"results":[` + blockItem + `],"review":"deep"}`, got: ReviewDeep},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -305,13 +311,13 @@ func TestClassifyReviewAckMismatchAndMissingOneAttempt(t *testing.T) {
 			fw.maxRetries = 5
 			fw.retryBaseBackoff = time.Millisecond
 			fw.retryJitter = noJitter
-			_, err = fw.Classify(context.Background(), "attack", WithReview(ReviewDeep), WithMode(ModeBlock))
+			_, err = fw.Classify(context.Background(), "attack", WithReview(tc.requested), WithMode(ModeBlock))
 			var compat *ReviewCompatibilityError
 			if !errors.As(err, &compat) {
 				t.Fatalf("error = %v, want ReviewCompatibilityError", err)
 			}
-			if compat.Requested != ReviewDeep || compat.Acknowledged != tc.got {
-				t.Errorf("compat = %+v, want requested=deep acknowledged=%q", compat, tc.got)
+			if compat.Requested != tc.requested || compat.Acknowledged != tc.got {
+				t.Errorf("compat = %+v, want requested=%q acknowledged=%q", compat, tc.requested, tc.got)
 			}
 			var blocked *FirewallBlockedError
 			if errors.As(err, &blocked) {
@@ -371,7 +377,7 @@ func TestClassifyBatchReviewAckUsesEnvelopeNotResults(t *testing.T) {
 }
 
 func TestClassifyMatchingReviewAckPreservesBlockEnforcement(t *testing.T) {
-	reviews := []ReviewLevel{ReviewStandard, ReviewDeep}
+	reviews := []ReviewLevel{ReviewStandard, ReviewDeep, ReviewDecision}
 	for _, review := range reviews {
 		review := review
 		t.Run("single/"+string(review), func(t *testing.T) {
@@ -770,5 +776,197 @@ func TestClassifyOmittedIgnoresUnexpectedReviewEcho(t *testing.T) {
 	}
 	if result.Review != "" {
 		t.Errorf("omitted request must keep result.Review empty, got %q", result.Review)
+	}
+}
+
+var versionTwoMissing = []int{http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed}
+
+func decisionReply() any {
+	return map[string]any{"review": "decision", "results": []any{map[string]any{
+		"action": "allow", "source": nil, "confidence": nil, "severity": nil,
+		"outcome": nil, "outcomes": nil, "governance": nil, "model_id": "m",
+	}}}
+}
+
+func TestADecisionReviewIsNeverSentToVersion1(t *testing.T) {
+	calls := []struct {
+		name string
+		opts Options
+		call func(*Firewall) error
+	}{
+		{"client default", Options{Review: ReviewDecision}, func(fw *Firewall) error {
+			_, err := fw.Classify(context.Background(), "event")
+			return err
+		}},
+		{"per call", Options{Review: ReviewStandard}, func(fw *Firewall) error {
+			_, err := fw.Classify(context.Background(), "event", WithReview(ReviewDecision))
+			return err
+		}},
+		{"batch", Options{}, func(fw *Firewall) error {
+			_, err := fw.ClassifyBatch(context.Background(), []string{"a", "b"}, WithBatchReview(ReviewDecision))
+			return err
+		}},
+	}
+	for _, status := range versionTwoMissing {
+		for _, tc := range calls {
+			t.Run(fmt.Sprintf("%d/%s", status, tc.name), func(t *testing.T) {
+				runtime, url := newOutcomeRuntime(t, func(path string, _ map[string]any) (int, any) {
+					if path == classifyPath {
+						return status, map[string]any{"message": http.StatusText(status)}
+					}
+					return http.StatusOK, map[string]any{"prediction": "BENIGN", "review": "decision"}
+				})
+				fw := newOutcomeFirewall(t, url, tc.opts)
+
+				err := tc.call(fw)
+
+				var compat *ReviewCompatibilityError
+				if !errors.As(err, &compat) || *compat != (ReviewCompatibilityError{Requested: ReviewDecision}) {
+					t.Fatalf("error = %v, want ReviewCompatibilityError requesting decision with nothing acknowledged", err)
+				}
+				if got := paths(runtime.seen()); !slices.Equal(got, []string{classifyPath}) {
+					t.Fatalf("paths = %v, want only version 2", got)
+				}
+				if fw.legacyOnly.Load() {
+					t.Fatal("a decision review must not remember a fallback")
+				}
+			})
+		}
+	}
+}
+
+func TestADecisionReviewSkipsARememberedFallback(t *testing.T) {
+	var served atomic.Bool
+	runtime, url := newOutcomeRuntime(t, func(path string, _ map[string]any) (int, any) {
+		switch {
+		case path == legacyPath:
+			return http.StatusOK, map[string]any{"prediction": "BENIGN", "score": 0.1, "threshold": 0.5}
+		case served.Load():
+			return http.StatusOK, decisionReply()
+		}
+		return http.StatusNotFound, map[string]any{"message": "Not Found"}
+	})
+	fw := newOutcomeFirewall(t, url, Options{})
+
+	if _, err := fw.Classify(context.Background(), "event"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := fw.Classify(context.Background(), "event", WithReview(ReviewDecision))
+	var compat *ReviewCompatibilityError
+	if !errors.As(err, &compat) || *compat != (ReviewCompatibilityError{Requested: ReviewDecision}) {
+		t.Fatalf("Classify after the fallback = %v, want ReviewCompatibilityError requesting decision", err)
+	}
+	if _, err := fw.Classify(context.Background(), "event"); err != nil {
+		t.Fatal(err)
+	}
+	served.Store(true)
+	result, err := fw.Classify(context.Background(), "event", WithReview(ReviewDecision))
+	if err != nil || result.Review != ReviewDecision || result.Action != ActionAllow {
+		t.Fatalf("Classify with decision review = %+v, %v, want version 2's acknowledged allow", result, err)
+	}
+
+	want := []string{classifyPath, legacyPath, classifyPath, legacyPath, classifyPath}
+	if got := paths(runtime.seen()); !slices.Equal(got, want) {
+		t.Fatalf("paths = %v, want %v", got, want)
+	}
+	if !fw.legacyOnly.Load() {
+		t.Fatal("the remembered fallback must survive decision review calls")
+	}
+}
+
+func TestADecisionReviewReturnsOtherErrorsAsTheyAre(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusUnprocessableEntity, http.StatusInternalServerError} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			runtime, url := newOutcomeRuntime(t, func(string, map[string]any) (int, any) {
+				return status, map[string]any{"detail": "review must be exactly 'standard' or 'deep'"}
+			})
+			fw := newOutcomeFirewall(t, url, Options{})
+			fw.maxRetries = 0
+
+			_, err := fw.Classify(context.Background(), "event", WithReview(ReviewDecision))
+
+			var apiErr *APIError
+			var compat *ReviewCompatibilityError
+			if !errors.As(err, &apiErr) || apiErr.Status != status || errors.As(err, &compat) {
+				t.Fatalf("error = %v, want the APIError %d", err, status)
+			}
+			if got := paths(runtime.seen()); !slices.Equal(got, []string{classifyPath}) {
+				t.Fatalf("paths = %v, want only version 2", got)
+			}
+		})
+	}
+}
+
+func TestStandardAndDeepReviewStillFallBackToVersion1(t *testing.T) {
+	for _, review := range []ReviewLevel{ReviewStandard, ReviewDeep} {
+		for _, status := range versionTwoMissing {
+			t.Run(fmt.Sprintf("%s/%d", review, status), func(t *testing.T) {
+				runtime, url := newOutcomeRuntime(t, func(path string, _ map[string]any) (int, any) {
+					if path == classifyPath {
+						return status, map[string]any{"message": http.StatusText(status)}
+					}
+					return http.StatusOK, map[string]any{"prediction": "BENIGN", "review": string(review)}
+				})
+				fw := newOutcomeFirewall(t, url, Options{})
+
+				for range 2 {
+					result, err := fw.Classify(context.Background(), "event", WithReview(review))
+					if err != nil || result.Review != review {
+						t.Fatalf("Classify = %+v, %v, want the adapted version 1 result acknowledging %q", result, err, review)
+					}
+				}
+
+				want := []string{classifyPath, legacyPath, legacyPath}
+				if got := paths(runtime.seen()); !slices.Equal(got, want) {
+					t.Fatalf("paths = %v, want %v", got, want)
+				}
+			})
+		}
+	}
+}
+
+func TestADecisionReviewWithOutcomesKeepsTheOutcomesRules(t *testing.T) {
+	for name, reply := range map[string]struct {
+		status   int
+		body     any
+		outcomes bool
+		review   bool
+	}{
+		"404":                 {http.StatusNotFound, map[string]any{"message": "Not Found"}, true, false},
+		"405":                 {http.StatusMethodNotAllowed, map[string]any{"message": "Method Not Allowed"}, true, false},
+		"403 missing route":   {http.StatusForbidden, map[string]any{"message": "Missing Authentication Token"}, true, false},
+		"403 forbidden":       {http.StatusForbidden, map[string]any{"message": "Forbidden"}, false, true},
+		"422 outcomes":        {http.StatusUnprocessableEntity, map[string]any{"detail": "outcomes exceed 16 rules"}, true, false},
+		"422 other":           {http.StatusUnprocessableEntity, map[string]any{"detail": "text is required"}, false, false},
+		"400 older version 2": {http.StatusBadRequest, map[string]any{"detail": "review must be exactly 'standard' or 'deep'"}, false, false},
+	} {
+		for _, remembered := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/remembered=%t", name, remembered), func(t *testing.T) {
+				runtime, url := newOutcomeRuntime(t, func(path string, _ map[string]any) (int, any) {
+					if path == classifyPath {
+						return reply.status, reply.body
+					}
+					return http.StatusOK, map[string]any{"prediction": "BENIGN", "review": "decision"}
+				})
+				fw := newOutcomeFirewall(t, url, Options{Review: ReviewDecision})
+				fw.legacyOnly.Store(remembered)
+
+				_, err := fw.Classify(context.Background(), "event",
+					WithOutcomes([]ProtectRule[string]{{Slug: "scraping", Prompt: scrapingPrompt}}))
+
+				var unevaluated *OutcomesCompatibilityError
+				var compat *ReviewCompatibilityError
+				if errors.As(err, &unevaluated) != reply.outcomes || errors.As(err, &compat) != reply.review {
+					t.Fatalf("error = %v, want OutcomesCompatibilityError %t and ReviewCompatibilityError %t", err, reply.outcomes, reply.review)
+				}
+				var apiErr *APIError
+				if !reply.review && (!errors.As(err, &apiErr) || apiErr.Status != reply.status) {
+					t.Fatalf("error = %v, want the APIError %d", err, reply.status)
+				}
+				if got := paths(runtime.seen()); !slices.Equal(got, []string{classifyPath}) {
+					t.Fatalf("paths = %v, want only version 2", got)
+				}
+			})
+		}
 	}
 }

@@ -32,8 +32,8 @@ This SDK provides the low-level Go interface for that workflow:
   identity.
 - Retry transient API Gateway and model-serving failures.
 - Optionally classify in parallel with the model call it protects.
-- Optionally select `standard` or `deep` review for a request. Omitting review
-  leaves the backend AppConfig judge setting in control.
+- Optionally select `standard`, `deep`, or `decision` review for a request.
+  Omitting review leaves the backend AppConfig judge setting in control.
 
 ## Install
 
@@ -228,7 +228,7 @@ type Options struct {
     Mode             firewall.FirewallMode // optional: explicitly select shadow, warn, or block
     ShadowMode       bool                 // deprecated: true maps to shadow; use ModeBlock for explicit block
     OnClassify       func(ClassifyEvent)  // optional telemetry callback for classification decisions
-    Review           firewall.ReviewLevel // optional: standard or deep; empty omits the wire field
+    Review           firewall.ReviewLevel // optional: standard, deep, or decision; empty omits the wire field
     MaxConcurrent    int                  // default: 32 classifications in flight beside Protect callers
     MaxQueued        int                  // default: 64 unjoined background classifications per conversation
     Outcomes         []OutcomeRule        // optional: custom outcomes, and handlers for built-in ones; see Custom Outcomes
@@ -248,7 +248,7 @@ other than `allow` returns a typed blocking error in Block mode.
 `ModeShadow` and `ModeWarn` return the result unchanged. `New` requires a
 nonempty `APIKey` and a valid HTTP or HTTPS `APIURL` with a hostname. It also
 rejects a negative `Timeout`, a `Mode` other than empty, `shadow`, `warn`, or
-`block`, a nonempty `Review` other than `standard` or `deep`, and a negative
+`block`, a nonempty `Review` other than `standard`, `deep`, or `decision`, and a negative
 `MaxConcurrent` or `MaxQueued`.
 
 `BlockResult.Governance` is nil when the response omits it. Otherwise it holds
@@ -501,7 +501,7 @@ Each classified text produces one `BlockResult`:
 | `Outcomes` | `TriggeredOutcomes`, empty | Every outcome that triggered, built-in and custom, as the runtime reported them. |
 | `Governance` | `*GovernanceDecision`, nil | The governance decision for the request's resource. |
 | `ModelID` | string, empty | The identifier of the model release that classified the item, for provenance. |
-| `Review` | `ReviewStandard`, `ReviewDeep`, empty | The acknowledged explicit review selection. |
+| `Review` | `ReviewStandard`, `ReviewDeep`, `ReviewDecision`, empty | The acknowledged explicit review selection. |
 | `Mode` | `ModeShadow`, `ModeWarn`, `ModeBlock`, empty | The mode the SDK applied to this result. |
 
 `Confidence` and `Severity` describe the Firewall's assessment of the item and
@@ -526,10 +526,12 @@ removing a trailing slash and a final `/v2/classify` or `/classify` path and
 keeping the query string, so an existing `/classify` URL needs no change.
 
 When `/v2/classify` answers HTTP 403, 404, or 405 to a call without custom
-outcomes, the runtime may predate it: the SDK sends the same request to
-`/classify` and returns that response, success or error. A call with custom
-outcomes never falls back; see
-[Deployments that do not evaluate custom outcomes](#deployments-that-do-not-evaluate-custom-outcomes). A successful fallback is remembered for the life of the
+outcomes or `decision` review, the runtime may predate it: the SDK sends the
+same request to `/classify` and returns that response, success or error. A
+call with custom outcomes never falls back; see
+[Deployments that do not evaluate custom outcomes](#deployments-that-do-not-evaluate-custom-outcomes).
+A call with `decision` review never falls back either, as [Review](#review) explains.
+A successful fallback is remembered for the life of the
 `Firewall`, so later calls go straight to `/classify`. The SDK adapts each
 `/classify` result. `Action` is `block` when its `prediction` is `MALICIOUS` or
 governance blocks, which is the 0.x enforcement rule, so an adapted result
@@ -612,15 +614,21 @@ precedence. Because an omitted Go `bool` is indistinguishable from `false`, use
 
 ## Review
 
-Review selection is available starting with Go SDK v0.7.5. Deploy compatible
-Firewall support before using an explicit selection.
+Review selection is available starting with Go SDK v0.7.5, and `decision`
+starting with v1.2.0. Deploy compatible Firewall support before using an
+explicit selection.
 
-`review` is a top-level request field with exact values `standard` and
-`deep`. Omitting it does not send a default: the selected tenant or surface
-AppConfig `threat_judge.enabled` remains in control. `standard` disables the
-optional large-judge stage for that request. `deep` enables it using
-server-owned judge configuration. The SDK does not accept model, prompt, or
-timeout overrides.
+`review` is a top-level request field with three exact values. Omitting it
+does not send a default, so the selected tenant or surface AppConfig
+`threat_judge.enabled` remains in control.
+
+- `standard` disables the optional large-judge stage for that request.
+- `deep` enables it using server-owned judge configuration.
+- `decision` has the decision model answer for every item, including one Flash
+  would pass, and runs no threat judge. Its results have empty `Confidence`
+  and `Severity`.
+
+The SDK does not accept model, prompt, or timeout overrides.
 
 Deep review remains a second opinion on eligible Qwen threat candidates; it
 does not force a large-model call for every event. Review and enforcement
@@ -635,6 +643,17 @@ judge ran. `deep` requires a configured judge and an active Cascade; otherwise
 the API returns HTTP 400 before inference. `standard` is valid without a
 judge. An authenticated client may still send `deep` when AppConfig has
 `enabled: false`.
+
+Any caller may select `decision`, and no tenant setting enables it. It needs
+a deployment of Firewall contract 2.2.0 or later. An older deployment refuses
+it with HTTP 400, returned as an `APIError`. A `decision` call is never sent
+to `/classify`, even after a remembered fallback. When `/v2/classify` answers
+it with HTTP 403, 404, or 405, the call returns `ReviewCompatibilityError`
+with `Requested` set to `decision` and an empty `Acknowledged`, the same error
+as a missing acknowledgement. A call that also sends custom outcomes follows
+the outcomes rules first, so a 404, 405, or missing-route 403 returns
+`OutcomesCompatibilityError` and any other 403 returns
+`ReviewCompatibilityError`.
 
 Callers that omit `Options.Review`, `WithReview`, and `WithBatchReview` keep
 the previous request and response shape. An explicit selection is sent as
@@ -659,6 +678,11 @@ _, err = fw.Classify(ctx, text,
 
 _, err = fw.ClassifyBatch(ctx, texts,
     firewall.WithBatchReview(firewall.ReviewDeep),
+)
+
+_, err = fw.Classify(ctx, text,
+    firewall.WithHook(firewall.HookToolResponse),
+    firewall.WithReview(firewall.ReviewDecision),
 )
 ```
 
@@ -751,7 +775,7 @@ next event for that conversation.
 - `*firewall.APIError`: returned when the firewall API responds with HTTP status 300 or higher, including redirects that were not followed. Carries `Status`, `StatusText`, a 64 KiB-capped `Body`, and optional `Details` when the body has a `details` object (`Field`, `InputIndex`, `CharOffset`, `MalformedToken`, `CodePoint`, `Reason`). The default error string omits the body.
 - `*firewall.FirewallBlockedError`: returned by `Classify` when the effective mode is block and the result's `Action` is anything other than `allow`. Also returns the `BlockResult`. Carries `PromptText`, `Hook`, `ToolName`, and `Result`.
 - `*firewall.BatchFirewallBlockedError`: returned by `ClassifyBatch` in that same case for one or more inputs, along with the result slice. Carries each blocked item's index, text, hook, tool name, and result.
-- `*firewall.ReviewCompatibilityError`: returned when an explicit `review` selection is missing from the top-level response, is not a string, or does not equal the requested `standard` or `deep` string. Carries `Requested` and `Acknowledged`. That error does not schedule another attempt.
+- `*firewall.ReviewCompatibilityError`: returned when an explicit `review` selection is missing from the top-level response, is not a string, or does not equal the requested `standard`, `deep`, or `decision` string, and when `/v2/classify` answers a `decision` review with HTTP 403, 404, or 405. Carries `Requested` and `Acknowledged`, which is empty when nothing was acknowledged. That error does not schedule another attempt.
 - `*firewall.OutcomesCompatibilityError`: returned when custom outcomes were sent and the deployment did not evaluate them. Carries `Reason`, and `Err` with the API error behind a refusal or behind version 2's 404, 405 or missing-route 403, which `errors.As` reaches.
 - `*firewall.FirewallMiddlewareError`: returned when an outcome handler calls `next` twice or after it returned, or when a `WithOutcomes[T]` rule whose handler is of another result type than the `Protect` call returns applies to the input check, or to `ProtectWithOutput`'s output check, in Block mode.
 
@@ -859,7 +883,7 @@ stays `github.com/Silmaril-Security/sdk-go`.
 
 Against a runtime without `/v2/classify` the SDK falls back to `/classify` and
 returns the same decisions with empty `Confidence` and `Severity`. A call with
-custom outcomes does not fall back. SDK 0.x
+custom outcomes or `decision` review does not fall back. SDK 0.x
 keeps working against `/classify`, which is frozen.
 
 Parallel classification is unchanged by 1.0. `Protect`, `ProtectWithOutput`,

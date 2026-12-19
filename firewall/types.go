@@ -56,15 +56,17 @@ const (
 	ModeBlock  FirewallMode = "block"
 )
 
-// ReviewLevel selects whether this request uses the optional large-judge stage.
-// Exact values are "standard" and "deep". An omitted selection leaves the
-// selected tenant/surface AppConfig threat_judge.enabled in control; the SDK
-// never fills an implicit default.
+// ReviewLevel selects how much of the review pipeline answers this request.
+// Exact values are "standard", "deep", and "decision". An omitted selection
+// leaves the selected tenant/surface AppConfig threat_judge.enabled in control;
+// the SDK never fills an implicit default. A "decision" request is never sent
+// to the version 1 classify API.
 type ReviewLevel string
 
 const (
 	ReviewStandard ReviewLevel = "standard"
 	ReviewDeep     ReviewLevel = "deep"
+	ReviewDecision ReviewLevel = "decision"
 )
 
 type GovernanceAction string
@@ -161,8 +163,9 @@ type Options struct {
 	// may run on overlapping Classify/ClassifyBatch calls; callers must
 	// synchronize any shared state it touches.
 	OnClassify func(ClassifyEvent)
-	// Review is an optional client default of "standard" or "deep". Empty
-	// omits the wire field so the backend AppConfig remains authoritative.
+	// Review is an optional client default of "standard", "deep", or
+	// "decision". Empty omits the wire field so the backend AppConfig remains
+	// authoritative.
 	Review ReviewLevel
 	// MaxConcurrent bounds classifications that Protect runs beside the
 	// caller at one time. Zero selects the default of 32.
