@@ -107,7 +107,9 @@ func (p *pendingVerdicts) submit(
 	if conversation != "" {
 		previous = p.tails[conversation]
 		p.tails[conversation] = started
-		p.depths[conversation]++
+		if background {
+			p.depths[conversation]++
+		}
 	}
 	if background {
 		p.background++
@@ -180,8 +182,10 @@ func (p *pendingVerdicts) finish(conversation string, finished *verdict, backgro
 		p.background--
 	}
 	if conversation != "" {
-		if p.depths[conversation]--; p.depths[conversation] == 0 {
-			delete(p.depths, conversation)
+		if background {
+			if p.depths[conversation]--; p.depths[conversation] == 0 {
+				delete(p.depths, conversation)
+			}
 		}
 		if p.tails[conversation] == finished {
 			delete(p.tails, conversation)

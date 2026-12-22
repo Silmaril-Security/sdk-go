@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.1.2
+
+- Keep foreground work out of the per-conversation background queue limit.
+- Document the runtime version update in the release checklist.
+
 ## v1.1.1
 
 - Use the published v1.1.0 pin in the README so the outcomes option examples compile.
