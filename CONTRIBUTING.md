@@ -45,7 +45,7 @@ docs or package-level examples only when they are generic and safe to publish.
 
 ## Releases
 
-1. Update `VERSION` and add a `CHANGELOG.md` section headed `## vX.Y.Z`.
+1. Update `VERSION` and `SDKVersion` in `firewall/metadata.go` together and add a `CHANGELOG.md` section headed `## vX.Y.Z`.
 2. Run `make check`.
 3. Merge that change to `main`.
 
