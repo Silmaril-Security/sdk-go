@@ -427,11 +427,12 @@ func TestProtectCanceledCallerStopsWaitingForItsTurn(t *testing.T) {
 	}
 	held.awaitStarted(t)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	cause := errors.New("caller stopped waiting")
+	ctx, cancel := context.WithCancelCause(context.Background())
 	returned := make(chan error, 1)
 	go func() {
 		_, err := Protect(ctx, fw, "canceled", func(ctx context.Context) (string, error) {
-			cancel()
+			cancel(cause)
 			<-ctx.Done()
 			return "", ctx.Err()
 		}, conversation)
@@ -439,8 +440,8 @@ func TestProtectCanceledCallerStopsWaitingForItsTurn(t *testing.T) {
 	}()
 	select {
 	case err := <-returned:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("err = %v, want context.Canceled", err)
+		if !errors.Is(err, context.Canceled) || !errors.Is(err, cause) {
+			t.Fatalf("err = %v, want context.Canceled and caller cause", err)
 		}
 	case <-time.After(protectWait):
 		t.Fatal("canceled Protect kept waiting for its predecessor")
@@ -472,19 +473,20 @@ func TestProtectCanceledCallerStopsWaitingForASlot(t *testing.T) {
 	}
 	held.awaitStarted(t)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	cause := errors.New("caller stopped waiting")
+	ctx, cancel := context.WithCancelCause(context.Background())
 	returned := make(chan error, 1)
 	go func() {
 		_, err := Protect(ctx, fw, "canceled", func(ctx context.Context) (string, error) {
-			cancel()
+			cancel(cause)
 			return "", ctx.Err()
 		})
 		returned <- err
 	}()
 	select {
 	case err := <-returned:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("err = %v, want context.Canceled", err)
+		if !errors.Is(err, context.Canceled) || !errors.Is(err, cause) {
+			t.Fatalf("err = %v, want context.Canceled and caller cause", err)
 		}
 	case <-time.After(protectWait):
 		t.Fatal("canceled Protect kept waiting for a slot")

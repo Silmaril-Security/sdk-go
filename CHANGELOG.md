@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.1.3
+
+- Preserve both the context error and caller cancellation cause while waiting for a classification slot or conversation turn.
+
 ## v1.1.2
 
 - Keep foreground work out of the per-conversation background queue limit.
