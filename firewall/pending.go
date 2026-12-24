@@ -121,6 +121,16 @@ func (p *pendingVerdicts) submit(
 	return started
 }
 
+// A caller may cancel with a custom cause. Keep errors.Is compatible with
+// the context error as well as the caller's reason for cancellation.
+func queuedCancellation(ctx context.Context) error {
+	cause := context.Cause(ctx)
+	if errors.Is(cause, ctx.Err()) {
+		return cause
+	}
+	return errors.Join(ctx.Err(), cause)
+}
+
 func (p *pendingVerdicts) run(
 	ctx context.Context,
 	conversation string,
@@ -147,7 +157,7 @@ func (p *pendingVerdicts) run(
 		select {
 		case <-previous.released:
 		case <-ctx.Done():
-			started.err = context.Cause(ctx)
+			started.err = queuedCancellation(ctx)
 			close(started.done)
 			<-previous.released
 			return
@@ -156,7 +166,7 @@ func (p *pendingVerdicts) run(
 	select {
 	case p.slots <- struct{}{}:
 	case <-ctx.Done():
-		started.err = context.Cause(ctx)
+		started.err = queuedCancellation(ctx)
 		close(started.done)
 		return
 	}
