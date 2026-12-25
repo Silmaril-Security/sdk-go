@@ -677,3 +677,24 @@ func TestPendingForgetIgnoresWaiterClearedByIdle(t *testing.T) {
 		t.Fatalf("idle = %v, want nil", p.idle)
 	}
 }
+
+func TestQueuedCancellationBeforeDispatchWithAvailableSlot(t *testing.T) {
+	p := newPendingVerdicts(1, 1)
+	cause := errors.New("caller stopped waiting")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(cause)
+	// Both select cases are ready. Neither path may dispatch the call.
+	for i := 0; i < 32; i++ {
+		v := p.submit(ctx, "conversation", false, func(context.Context) (BlockResult, error) {
+			t.Error("dispatched a canceled classification")
+			return BlockResult{}, nil
+		})
+		<-v.released
+		if !errors.Is(v.err, context.Canceled) || !errors.Is(v.err, cause) {
+			t.Fatalf("got %v, want both cancellation and its cause", v.err)
+		}
+		if len(p.slots) != 0 {
+			t.Fatal("canceled classification retained its slot")
+		}
+	}
+}

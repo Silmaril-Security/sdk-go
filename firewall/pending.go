@@ -170,6 +170,13 @@ func (p *pendingVerdicts) run(
 		close(started.done)
 		return
 	}
+	// When cancellation and capacity are both ready, select may grant the slot.
+	if ctx.Err() != nil {
+		<-p.slots
+		started.err = queuedCancellation(ctx)
+		close(started.done)
+		return
+	}
 	started.result, started.err = call(context.WithValue(ctx, queuedObserverKey{}, &observer))
 	<-p.slots
 	classified = true
