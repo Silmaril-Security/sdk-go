@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.1.4
+
+- Check cancellation immediately after acquiring a classification slot. Release it without dispatching when the caller already canceled, retaining both errors.
+
 ## v1.1.3
 
 - Preserve both the context error and caller cancellation cause while waiting for a classification slot or conversation turn.
