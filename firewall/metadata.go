@@ -12,7 +12,7 @@ import (
 )
 
 // SDKVersion is the semantic version reported in metadata.silmaril.
-const SDKVersion = "1.1.4"
+const SDKVersion = "1.1.5"
 
 func newRequestID() string {
 	var b [16]byte
