@@ -494,10 +494,10 @@ func validateMode(mode FirewallMode) error {
 
 func validateReview(review ReviewLevel) error {
 	switch review {
-	case ReviewStandard, ReviewDeep:
+	case ReviewStandard, ReviewDeep, ReviewDecision:
 		return nil
 	default:
-		return fmt.Errorf("firewall: review must be standard or deep, got %q", review)
+		return fmt.Errorf("firewall: review must be standard, deep, or decision, got %q", review)
 	}
 }
 

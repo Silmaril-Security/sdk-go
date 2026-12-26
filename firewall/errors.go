@@ -77,7 +77,9 @@ func (e *BatchFirewallBlockedError) Error() string {
 type BatchPromptBlockedError = BatchFirewallBlockedError
 
 // ReviewCompatibilityError is returned when an explicit review selection is
-// not acknowledged with the same top-level string. It is not retryable.
+// not acknowledged with the same top-level string, or when version 2 of the
+// classify API answers a "decision" review with 403, 404, or 405, so the
+// deployment does not offer decision review. It is not retryable.
 type ReviewCompatibilityError struct {
 	Requested    ReviewLevel
 	Acknowledged ReviewLevel
