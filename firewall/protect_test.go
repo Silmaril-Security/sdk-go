@@ -427,11 +427,12 @@ func TestProtectCanceledCallerStopsWaitingForItsTurn(t *testing.T) {
 	}
 	held.awaitStarted(t)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	cause := errors.New("caller stopped waiting")
+	ctx, cancel := context.WithCancelCause(context.Background())
 	returned := make(chan error, 1)
 	go func() {
 		_, err := Protect(ctx, fw, "canceled", func(ctx context.Context) (string, error) {
-			cancel()
+			cancel(cause)
 			<-ctx.Done()
 			return "", ctx.Err()
 		}, conversation)
@@ -439,8 +440,8 @@ func TestProtectCanceledCallerStopsWaitingForItsTurn(t *testing.T) {
 	}()
 	select {
 	case err := <-returned:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("err = %v, want context.Canceled", err)
+		if !errors.Is(err, context.Canceled) || !errors.Is(err, cause) {
+			t.Fatalf("err = %v, want context.Canceled and caller cause", err)
 		}
 	case <-time.After(protectWait):
 		t.Fatal("canceled Protect kept waiting for its predecessor")
@@ -472,19 +473,20 @@ func TestProtectCanceledCallerStopsWaitingForASlot(t *testing.T) {
 	}
 	held.awaitStarted(t)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	cause := errors.New("caller stopped waiting")
+	ctx, cancel := context.WithCancelCause(context.Background())
 	returned := make(chan error, 1)
 	go func() {
 		_, err := Protect(ctx, fw, "canceled", func(ctx context.Context) (string, error) {
-			cancel()
+			cancel(cause)
 			return "", ctx.Err()
 		})
 		returned <- err
 	}()
 	select {
 	case err := <-returned:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("err = %v, want context.Canceled", err)
+		if !errors.Is(err, context.Canceled) || !errors.Is(err, cause) {
+			t.Fatalf("err = %v, want context.Canceled and caller cause", err)
 		}
 	case <-time.After(protectWait):
 		t.Fatal("canceled Protect kept waiting for a slot")
@@ -673,5 +675,26 @@ func TestPendingForgetIgnoresWaiterClearedByIdle(t *testing.T) {
 	p.forget(other)
 	if p.idle != nil {
 		t.Fatalf("idle = %v, want nil", p.idle)
+	}
+}
+
+func TestQueuedCancellationBeforeDispatchWithAvailableSlot(t *testing.T) {
+	p := newPendingVerdicts(1, 1)
+	cause := errors.New("caller stopped waiting")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(cause)
+	// Both select cases are ready. Neither path may dispatch the call.
+	for i := 0; i < 32; i++ {
+		v := p.submit(ctx, "conversation", false, func(context.Context) (BlockResult, error) {
+			t.Error("dispatched a canceled classification")
+			return BlockResult{}, nil
+		})
+		<-v.released
+		if !errors.Is(v.err, context.Canceled) || !errors.Is(v.err, cause) {
+			t.Fatalf("got %v, want both cancellation and its cause", v.err)
+		}
+		if len(p.slots) != 0 {
+			t.Fatal("canceled classification retained its slot")
+		}
 	}
 }

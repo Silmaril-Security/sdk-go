@@ -107,7 +107,9 @@ func (p *pendingVerdicts) submit(
 	if conversation != "" {
 		previous = p.tails[conversation]
 		p.tails[conversation] = started
-		p.depths[conversation]++
+		if background {
+			p.depths[conversation]++
+		}
 	}
 	if background {
 		p.background++
@@ -117,6 +119,16 @@ func (p *pendingVerdicts) submit(
 
 	go p.run(ctx, conversation, background, previous, started, call)
 	return started
+}
+
+// A caller may cancel with a custom cause. Keep errors.Is compatible with
+// the context error as well as the caller's reason for cancellation.
+func queuedCancellation(ctx context.Context) error {
+	cause := context.Cause(ctx)
+	if errors.Is(cause, ctx.Err()) {
+		return cause
+	}
+	return errors.Join(ctx.Err(), cause)
 }
 
 func (p *pendingVerdicts) run(
@@ -145,7 +157,7 @@ func (p *pendingVerdicts) run(
 		select {
 		case <-previous.released:
 		case <-ctx.Done():
-			started.err = context.Cause(ctx)
+			started.err = queuedCancellation(ctx)
 			close(started.done)
 			<-previous.released
 			return
@@ -154,7 +166,14 @@ func (p *pendingVerdicts) run(
 	select {
 	case p.slots <- struct{}{}:
 	case <-ctx.Done():
-		started.err = context.Cause(ctx)
+		started.err = queuedCancellation(ctx)
+		close(started.done)
+		return
+	}
+	// When cancellation and capacity are both ready, select may grant the slot.
+	if ctx.Err() != nil {
+		<-p.slots
+		started.err = queuedCancellation(ctx)
 		close(started.done)
 		return
 	}
@@ -180,8 +199,10 @@ func (p *pendingVerdicts) finish(conversation string, finished *verdict, backgro
 		p.background--
 	}
 	if conversation != "" {
-		if p.depths[conversation]--; p.depths[conversation] == 0 {
-			delete(p.depths, conversation)
+		if background {
+			if p.depths[conversation]--; p.depths[conversation] == 0 {
+				delete(p.depths, conversation)
+			}
 		}
 		if p.tails[conversation] == finished {
 			delete(p.tails, conversation)

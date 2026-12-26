@@ -56,9 +56,11 @@ jobs:
       - name: Tidy check
         run: |
           go mod tidy
-          git diff --exit-code -- go.mod
-          if [ -f go.sum ]; then
-            git diff --exit-code -- go.sum
+          changes=$(git status --porcelain --untracked-files=all -- go.mod go.sum)
+          if [ -n "$changes" ]; then
+            printf '%s\n' "$changes"
+            echo "go mod tidy changed the module files."
+            exit 1
           fi
 
       - name: Vet

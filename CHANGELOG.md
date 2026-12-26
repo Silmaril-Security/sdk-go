@@ -15,6 +15,23 @@
   `OutcomesCompatibilityError`.
 - Vendor the classify contract 2.2.0 checksums.
 
+## v1.1.5
+
+- Clarify the optional API error and the body limit for outcome compatibility errors.
+
+## v1.1.4
+
+- Check cancellation immediately after acquiring a classification slot. Release it without dispatching when the caller already canceled, retaining both errors.
+
+## v1.1.3
+
+- Preserve both the context error and caller cancellation cause while waiting for a classification slot or conversation turn.
+
+## v1.1.2
+
+- Keep foreground work out of the per-conversation background queue limit.
+- Document the runtime version update in the release checklist.
+
 ## v1.1.1
 
 - Use the published v1.1.0 pin in the README so the outcomes option examples compile.
