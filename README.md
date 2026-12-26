@@ -465,17 +465,19 @@ contains the word `outcome` or `outcomes` in any case, or a validation error
 whose `loc` names `outcomes`; any other error is returned as it is), the call
 returns
 `*firewall.OutcomesCompatibilityError` instead of treating the answer as a
-pass. Its `Err` holds the API error. Any other 403, such as a revoked API key,
+pass. Read `Reason` for the explanation. For the HTTP errors above, `Err`
+holds the API error. For an incompatible successful response, `Err` is nil.
+Any other 403, such as a revoked API key,
 is the usual `*firewall.APIError`. A call with outcomes never falls back to
 version 1, and it tries version 2 again even after a call without outcomes
 fell back. For a background check in Shadow or Warn mode, `Flush` returns the
 error to every `Flush` waiting when the check failed, joined with the
 context's error when that `Flush` ran out of time first; a later `Flush` does
 not. An error from a check that failed before any `Flush` started is not
-returned by a later `Flush`. The error's message names the API error's
+returned by a later `Flush`. When `Err` is set, the message names the API error's
 status, and for a refusal also the first 300 characters of the response
 body, which carries the deployment's detail, as in the Python and TypeScript
-SDKs. The whole body stays in `Err`.
+SDKs. The API error retains at most 64 KiB of the response body.
 
 While a deployment rate-limits, each of its runtime tasks admits 30 distinct
 sets of custom outcomes per organization (or per API key without one) and
@@ -752,7 +754,7 @@ next event for that conversation.
 - `*firewall.FirewallBlockedError`: returned by `Classify` when the effective mode is block and the result's `Action` is anything other than `allow`. Also returns the `BlockResult`. Carries `PromptText`, `Hook`, `ToolName`, and `Result`.
 - `*firewall.BatchFirewallBlockedError`: returned by `ClassifyBatch` in that same case for one or more inputs, along with the result slice. Carries each blocked item's index, text, hook, tool name, and result.
 - `*firewall.ReviewCompatibilityError`: returned when an explicit `review` selection is missing from the top-level response, is not a string, or does not equal the requested `standard` or `deep` string. Carries `Requested` and `Acknowledged`. That error does not schedule another attempt.
-- `*firewall.OutcomesCompatibilityError`: returned when custom outcomes were sent and the deployment did not evaluate them. Carries `Reason`, and `Err` with the API error behind a refusal or behind version 2's 404, 405 or missing-route 403, which `errors.As` reaches.
+- `*firewall.OutcomesCompatibilityError`: returned when custom outcomes were sent and the deployment did not evaluate them. Read `Reason` in all cases. A refusal or version 2's 404, 405 or missing-route 403 sets `Err` to an API error reachable with `errors.As`. Otherwise `Err` is nil.
 - `*firewall.FirewallMiddlewareError`: returned when an outcome handler calls `next` twice or after it returned, or when a `WithOutcomes[T]` rule whose handler is of another result type than the `Protect` call returns applies to the input check, or to `ProtectWithOutput`'s output check, in Block mode.
 
 `PromptBlockedError` and `BatchPromptBlockedError` remain deprecated aliases of
