@@ -46,7 +46,7 @@ go get github.com/Silmaril-Security/sdk-go/firewall@latest
 Pin v1.1.2 for reproducible installs:
 
 ```sh
-go get github.com/Silmaril-Security/sdk-go/firewall@v1.1.2
+go get github.com/Silmaril-Security/sdk-go/firewall@v1.2.0
 ```
 
 Use `@main` only when you intentionally want the current branch tip. Go resolves
