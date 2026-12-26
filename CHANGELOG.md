@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.1.5
+
+- Clarify the optional API error and the body limit for outcome compatibility errors.
+
 ## v1.1.4
 
 - Check cancellation immediately after acquiring a classification slot. Release it without dispatching when the caller already canceled, retaining both errors.
