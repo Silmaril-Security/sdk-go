@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.2.1
+
+- Clarify which error a call with both custom outcomes and decision review returns.
+
 ## v1.2.0
 
 - Add the `decision` review level (Classify contract 2.2.0) as
