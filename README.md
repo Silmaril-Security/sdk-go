@@ -183,8 +183,8 @@ and Warn the result is returned as soon as the operation finishes, and the
 classification completes in the background.
 
 `ProtectWithOutput` adds a second check. Its extractor returns the text of a
-successful result, which is classified as `HookLLMOutput` before the result is
-returned:
+successful result before the call returns. Block mode waits for the
+`HookLLMOutput` verdict. Shadow and Warn queue the check in the background.
 
 ```go
 reply, err := firewall.ProtectWithOutput(ctx, fw, prompt, callModel,
@@ -778,7 +778,7 @@ next event for that conversation.
 - `*firewall.APIError`: returned when the firewall API responds with HTTP status 300 or higher, including redirects that were not followed. Carries `Status`, `StatusText`, a 64 KiB-capped `Body`, and optional `Details` when the body has a `details` object (`Field`, `InputIndex`, `CharOffset`, `MalformedToken`, `CodePoint`, `Reason`). The default error string omits the body.
 - `*firewall.FirewallBlockedError`: returned by `Classify` when the effective mode is block and the result's `Action` is anything other than `allow`. Also returns the `BlockResult`. Carries `PromptText`, `Hook`, `ToolName`, and `Result`.
 - `*firewall.BatchFirewallBlockedError`: returned by `ClassifyBatch` in that same case for one or more inputs, along with the result slice. Carries each blocked item's index, text, hook, tool name, and result.
-- `*firewall.ReviewCompatibilityError`: returned when an explicit `review` selection is missing from the top-level response, is not a string, or does not equal the requested `standard`, `deep`, or `decision` string, and when `/v2/classify` answers a `decision` review with HTTP 403, 404, or 405. Carries `Requested` and `Acknowledged`, which is empty when nothing was acknowledged. That error does not schedule another attempt.
+- `*firewall.ReviewCompatibilityError`: returned when an explicit `review` selection is missing from the top-level response, is not a string, or does not equal the requested `standard`, `deep`, or `decision` string, and when `/v2/classify` answers a `decision` review with HTTP 403, 404, or 405. If the request also sends custom outcomes, a missing route returns `*firewall.OutcomesCompatibilityError` instead. Carries `Requested` and `Acknowledged`, which is empty when nothing was acknowledged. That error does not schedule another attempt.
 - `*firewall.OutcomesCompatibilityError`: returned when custom outcomes were sent and the deployment did not evaluate them. Read `Reason` in all cases. A refusal or version 2's 404, 405 or missing-route 403 sets `Err` to an API error reachable with `errors.As`. Otherwise `Err` is nil.
 - `*firewall.FirewallMiddlewareError`: returned when an outcome handler calls `next` twice or after it returned, or when a `WithOutcomes[T]` rule whose handler is of another result type than the `Protect` call returns applies to the input check, or to `ProtectWithOutput`'s output check, in Block mode.
 

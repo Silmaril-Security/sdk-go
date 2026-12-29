@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.2.2
+
+- Clarify the error returned for a missing route when a decision request also sends custom outcomes.
+
 ## v1.2.1
 
 - Clarify which error a call with both custom outcomes and decision review returns.
