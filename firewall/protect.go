@@ -49,8 +49,8 @@ func Protect[T any](
 }
 
 // ProtectWithOutput is Protect with a second check: output extracts the text
-// of a successful result, which is classified as HookLLMOutput before the
-// result is returned. A nil output skips that check.
+// of a successful result before return. Block waits for the HookLLMOutput
+// verdict. Shadow and Warn queue the check. A nil output skips it.
 func ProtectWithOutput[T any](
 	ctx context.Context,
 	f *Firewall,
