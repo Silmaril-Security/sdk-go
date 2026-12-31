@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.2.3
+
+- Wake callers when an OnClassify observer exits its goroutine with runtime.Goexit.
+
 ## v1.2.2
 
 - Clarify the error returned for a missing route when a decision request also sends custom outcomes.

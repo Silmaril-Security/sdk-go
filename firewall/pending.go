@@ -147,10 +147,12 @@ func (p *pendingVerdicts) run(
 		p.finish(conversation, started, background)
 		close(started.released)
 		if classified {
+			// An observer may end this goroutine with runtime.Goexit.
+			// Always wake the caller after the observer finishes.
+			defer close(started.done)
 			if observer != nil {
 				observer()
 			}
-			close(started.done)
 		}
 	}()
 	if previous != nil {

@@ -4,6 +4,7 @@ package firewall
 
 import (
 	"context"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -33,5 +34,28 @@ func TestConversationLimitCountsOnlyBackgroundWork(t *testing.T) {
 	}
 	if len(calls) != 1 || <-calls != "first" {
 		t.Fatal("expected only the first background call to run")
+	}
+}
+
+func TestObserverGoexitReleasesCaller(t *testing.T) {
+	p := newPendingVerdicts(1, 1)
+	observed := make(chan struct{})
+	v := p.submit(context.Background(), "one", false, func(ctx context.Context) (BlockResult, error) {
+		observer := ctx.Value(queuedObserverKey{}).(*func())
+		*observer = func() {
+			defer close(observed)
+			runtime.Goexit()
+		}
+		return BlockResult{}, nil
+	})
+	select {
+	case <-v.done:
+		select {
+		case <-observed:
+		default:
+			t.Fatal("caller released before the observer finished")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("caller still waiting after the observer exited")
 	}
 }
