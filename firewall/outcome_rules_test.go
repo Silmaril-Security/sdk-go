@@ -576,11 +576,13 @@ func TestAVersion1PrimaryOutcomeThatIsNotTextIsDropped(t *testing.T) {
 }
 
 func TestValidOutcomesStillRequireReviewAcknowledgement(t *testing.T) {
-	_, url := newOutcomeRuntime(t, always(allowedReply()))
-	fw := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{{Slug: "scraping", Prompt: scrapingPrompt}}})
-	_, err := fw.Classify(context.Background(), "event", WithReview(ReviewDeep))
-	if !errors.As(err, new(*ReviewCompatibilityError)) {
-		t.Fatalf("Classify = %v, want a ReviewCompatibilityError", err)
+	for _, reply := range []any{allowedReply(), map[string]any{"results": []any{}}} {
+		_, url := newOutcomeRuntime(t, always(reply))
+		fw := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{{Slug: "scraping", Prompt: scrapingPrompt}}})
+		_, err := fw.Classify(context.Background(), "event", WithReview(ReviewDeep))
+		if !errors.As(err, new(*ReviewCompatibilityError)) {
+			t.Fatalf("Classify = %v, want a ReviewCompatibilityError", err)
+		}
 	}
 }
 

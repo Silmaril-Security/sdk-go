@@ -330,10 +330,17 @@ func blockResults(
 	if outcomesSent && slices.ContainsFunc(resp.Results, func(item decision) bool { return !item.Outcomes.reported }) {
 		return nil, &OutcomesCompatibilityError{Reason: "the response has no outcomes field"}
 	}
-	// A waiting Flush must see an outcomes error even when review is also missing.
-	reviewErr := verifyReviewAcknowledgement(review, resp.Review)
-	if !outcomesSent && reviewErr != nil {
-		return nil, reviewErr
+	if err := verifyReviewAcknowledgement(review, resp.Review); err != nil {
+		// Only outcomes compatibility takes precedence over a missing review.
+		// A waiting Flush needs that error even if review is also missing.
+		if outcomesSent {
+			for _, item := range resp.Results {
+				if _, _, outcomeErr := item.triggeredOutcomes(true); outcomeErr != nil {
+					return nil, outcomeErr
+				}
+			}
+		}
+		return nil, err
 	}
 	if len(resp.Results) != inputs {
 		return nil, fmt.Errorf("firewall: results length %d does not match texts length %d", len(resp.Results), inputs)
@@ -348,9 +355,6 @@ func blockResults(
 			result.Review = *review
 		}
 		results[i] = result
-	}
-	if reviewErr != nil {
-		return nil, reviewErr
 	}
 	return results, nil
 }
@@ -639,6 +643,18 @@ func batchMetadata(cfg batchClassifyConfig, length int) ([]*ClassificationMetada
 	return out, nil
 }
 
+func (item decision) triggeredOutcomes(outcomesSent bool) (HarmfulOutcome, TriggeredOutcomes, error) {
+	outcome := item.Outcome
+	outcomes, err := triggered(item.Outcomes.slugs)
+	if item.Outcomes.malformed || err != nil {
+		if outcomesSent {
+			return "", "", &OutcomesCompatibilityError{Reason: "the response's outcomes field is not a list of slugs or null"}
+		}
+		outcome, outcomes = "", ""
+	}
+	return outcome, outcomes, nil
+}
+
 func blockResultFromDecision(item decision, requestedMode FirewallMode, outcomesSent bool) (BlockResult, error) {
 	if item.Action == "" {
 		return BlockResult{}, errors.New("firewall: response action must be a non-empty string")
@@ -660,13 +676,9 @@ func blockResultFromDecision(item decision, requestedMode FirewallMode, outcomes
 	if item.Action == ActionAllow {
 		action = ActionAllow
 	}
-	outcome := item.Outcome
-	outcomes, err := triggered(item.Outcomes.slugs)
-	if item.Outcomes.malformed || err != nil {
-		if outcomesSent {
-			return BlockResult{}, &OutcomesCompatibilityError{Reason: "the response's outcomes field is not a list of slugs or null"}
-		}
-		outcome, outcomes = "", ""
+	outcome, outcomes, err := item.triggeredOutcomes(outcomesSent)
+	if err != nil {
+		return BlockResult{}, err
 	}
 	mode := item.mode
 	if requestedMode != "" {
