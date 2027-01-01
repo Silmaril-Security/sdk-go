@@ -575,13 +575,34 @@ func TestAVersion1PrimaryOutcomeThatIsNotTextIsDropped(t *testing.T) {
 	}
 }
 
+func TestValidOutcomesStillRequireReviewAcknowledgement(t *testing.T) {
+	for _, reply := range []any{allowedReply(), map[string]any{"results": []any{}}} {
+		_, url := newOutcomeRuntime(t, always(reply))
+		fw := newOutcomeFirewall(t, url, Options{Outcomes: []OutcomeRule{{Slug: "scraping", Prompt: scrapingPrompt}}})
+		_, err := fw.Classify(context.Background(), "event", WithReview(ReviewDeep))
+		if !errors.As(err, new(*ReviewCompatibilityError)) {
+			t.Fatalf("Classify = %v, want a ReviewCompatibilityError", err)
+		}
+	}
+}
+
 func TestEveryConcurrentFlushSeesABackgroundCompatibilityError(t *testing.T) {
+	t.Run("missing outcomes", func(t *testing.T) {
+		checkConcurrentFlushes(t, map[string]any{"action": "allow"}, "")
+	})
+	t.Run("incompatible outcomes and missing review", func(t *testing.T) {
+		checkConcurrentFlushes(t, map[string]any{"action": "allow", "outcomes": "scraping"}, ReviewDeep)
+	})
+}
+
+func checkConcurrentFlushes(t *testing.T, item map[string]any, review ReviewLevel) {
+	t.Helper()
 	release := make(chan struct{})
 	_, url := newOutcomeRuntime(t, func(string, map[string]any) (int, any) {
 		<-release
-		return http.StatusOK, map[string]any{"results": []any{map[string]any{"action": "allow"}}}
+		return http.StatusOK, map[string]any{"results": []any{item}}
 	})
-	fw := newOutcomeFirewall(t, url, Options{Mode: ModeShadow, Outcomes: []OutcomeRule{{Slug: "scraping", Prompt: scrapingPrompt}}})
+	fw := newOutcomeFirewall(t, url, Options{Mode: ModeShadow, Review: review, Outcomes: []OutcomeRule{{Slug: "scraping", Prompt: scrapingPrompt}}})
 	if _, err := Protect(context.Background(), fw, "event", answer); err != nil {
 		t.Fatal(err)
 	}
