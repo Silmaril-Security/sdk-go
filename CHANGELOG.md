@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.2.4
+
+- Report incompatible custom outcomes to waiting flushes when the response also omits the review acknowledgement.
+
 ## v1.2.3
 
 - Wake callers when an OnClassify observer exits its goroutine with runtime.Goexit.

@@ -330,8 +330,10 @@ func blockResults(
 	if outcomesSent && slices.ContainsFunc(resp.Results, func(item decision) bool { return !item.Outcomes.reported }) {
 		return nil, &OutcomesCompatibilityError{Reason: "the response has no outcomes field"}
 	}
-	if err := verifyReviewAcknowledgement(review, resp.Review); err != nil {
-		return nil, err
+	// A waiting Flush must see an outcomes error even when review is also missing.
+	reviewErr := verifyReviewAcknowledgement(review, resp.Review)
+	if !outcomesSent && reviewErr != nil {
+		return nil, reviewErr
 	}
 	if len(resp.Results) != inputs {
 		return nil, fmt.Errorf("firewall: results length %d does not match texts length %d", len(resp.Results), inputs)
@@ -346,6 +348,9 @@ func blockResults(
 			result.Review = *review
 		}
 		results[i] = result
+	}
+	if reviewErr != nil {
+		return nil, reviewErr
 	}
 	return results, nil
 }
